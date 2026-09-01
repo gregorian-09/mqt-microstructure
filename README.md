@@ -394,41 +394,6 @@ of 1,000 milliseconds, rejects out-of-order ticks, retains real volume when
 available, and exposes finalized bars; an in-progress bar becomes visible only
 after a later tick crosses its interval.
 
-## Requirements and platform behavior
-
-- MetaTrader 5 with an MQL5 compiler. The source has been checked with native
-  MetaEditor and is intended for current MT5 builds; verify the exact build
-  used by your deployment.
-- Tick history for `CopyTicksRange`/`CopyTicks` when using replay or adaptive
-  calibration.
-- Broker/symbol support for Depth of Market when `enable_book_depth` is true.
-- A timer configured by the EA when `OnTimer` maintenance is required.
-
-Terminal history, real-volume availability, DOM behavior, quote conventions,
-and tester event ordering vary by symbol and broker. Validate these assumptions
-on the actual deployment environment before using model output in execution or
-risk decisions.
-
-## Verification
-
-The repository includes `test_compile.mq5`, a native MetaEditor compilation
-harness. It includes the umbrella header, enables all modules, initializes the
-coordinator, installs the timer, forwards current ticks, computes a final
-stats record, kills the timer, and shuts down.
-
-The compile gate is strict: MetaEditor must report:
-
-```text
-Result: 0 errors, 0 warnings
-```
-
-Compilation verifies source inclusion and API compatibility. It does not prove
-that a broker provides DOM, that history is available, or that numerical
-outputs are calibrated. Runtime validation should cover fixed/adaptive buffer
-behavior, unknown directions, fractional volumes, crossed quotes/books,
-serialization round trips and truncation, failed DOM subscription, replay
-ordering, and repeated initialization/shutdown.
-
 ## Documentation and contribution
 
 - [API reference](docs/API.md) — public types, methods, fields, and error codes.
