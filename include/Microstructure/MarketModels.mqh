@@ -38,6 +38,10 @@ public:
                         CMqtKyleLambda *kyle_lambda,
                         int lookback = 100)
    {
+      m_spread_decomposition_valid = false;
+      m_adverse_selection_cost = 0;
+      m_inventory_cost = 0;
+      m_order_processing_cost = 0;
       if (spread_analyzer == NULL || kyle_lambda == NULL)
          return false;
 
@@ -52,7 +56,9 @@ public:
       if (realized < 0)
          realized = 0;
 
-      m_adverse_selection_cost = MathMax(0, effective - realized);
+      // Keep the Kyle estimate in spread units as a bounded adverse-selection proxy.
+      double kyle_proxy = MathMin(quoted, MathAbs(kyle));
+      m_adverse_selection_cost = MathMax(MathMax(0.0, effective - realized), kyle_proxy);
       m_order_processing_cost = realized;
       m_inventory_cost = MathMax(0, quoted - 2.0 * effective);
 
@@ -117,48 +123,75 @@ public:
                 CMqtRealizedVolatility *vol,
                 CMqtTradeDuration *duration)
    {
-      if (spread != NULL)
+      m_liquidity_score = 0;
+      m_flow_score = 0;
+      m_impact_score = 0;
+      m_efficiency_score = 0;
+      m_total_score = 0;
+      m_computed = false;
+
+      bool has_liquidity = false;
+      if (spread != NULL && spread.HasQuotedData())
       {
          double qs = spread.AverageQuotedSpread(50);
          m_liquidity_score = 1.0 - MathMin(1.0, qs * 1000);
+         has_liquidity = true;
       }
 
-      if (depth != NULL)
+      if (depth != NULL && depth.HasData())
       {
-         m_liquidity_score = (m_liquidity_score +
-            MathMin(1.0, depth.AverageDepth(10) / 5000.0)) * 0.5;
+         double depth_value = depth.AverageDepth(10);
+         if (depth_value > 0)
+         {
+            double depth_score = MathMin(1.0, depth_value / 5000.0);
+            m_liquidity_score = has_liquidity ?
+               (m_liquidity_score + depth_score) * 0.5 : depth_score;
+            has_liquidity = true;
+         }
       }
 
-      if (flow != NULL)
+      int components = has_liquidity ? 1 : 0;
+      if (flow != NULL && flow.Count() > 0)
       {
          double imb = MathAbs(flow.AverageImbalance(50));
          m_flow_score = 1.0 - imb;
+         components++;
       }
 
-      if (kyle != NULL)
+      if (kyle != NULL && kyle.Count() > 0)
       {
          double lam = kyle.AverageLambda(50);
-         m_impact_score = 1.0 - MathMin(1.0, lam * 100);
+         m_impact_score = 1.0 - MathMin(1.0, MathAbs(lam) * 100);
+         components++;
       }
 
-      if (vol != NULL)
+      bool has_efficiency = false;
+      if (vol != NULL && vol.Count() > 0)
       {
          double rv = vol.Average(50);
          m_efficiency_score = 1.0 - MathMin(1.0, rv * 10);
+         has_efficiency = true;
       }
 
-      if (duration != NULL)
+      if (duration != NULL && duration.Count() > 0)
       {
          double intensity = duration.TradeIntensity(50);
-         m_efficiency_score = (m_efficiency_score +
-            MathMin(1.0, intensity / 10.0)) * 0.5;
+         double duration_score = MathMin(1.0, intensity / 10.0);
+         m_efficiency_score = has_efficiency ?
+            (m_efficiency_score + duration_score) * 0.5 : duration_score;
+         has_efficiency = true;
       }
 
-      m_total_score = (m_liquidity_score + m_flow_score +
-                       m_impact_score + m_efficiency_score) / 4.0;
+      if (has_efficiency)
+         components++;
+      if (components > 0)
+      {
+         m_total_score = (m_liquidity_score + m_flow_score +
+                          m_impact_score + m_efficiency_score) / components;
+         m_computed = true;
+      }
 
-      m_computed = true;
-      return true;
+      return m_computed;
    }
 
    double TotalScore() const { return m_total_score; }
@@ -231,6 +264,12 @@ public:
       m_cvd_threshold_extreme = cvd_extreme;
    }
 
+   /** Set the observation lookback used by regime tests. */
+   void SetLookback(int lookback)
+   {
+      m_lookback = MathMax(1, lookback);
+   }
+
    /** @return Detected regime. */
    ENUM_MQT_MARKET_REGIME Detect(CMqtSpreadAnalyzer *spread,
                                   CMqtRealizedVolatility *vol,
@@ -251,7 +290,6 @@ public:
          return MQT_REGIME_STRESSED;
 
       double vpin_val = 0;
-      double cvd_val = 0;
       double imb_val = 0;
 
       if (vpin != NULL)

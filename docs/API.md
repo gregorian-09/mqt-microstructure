@@ -18,7 +18,8 @@ Enhanced tick with pre-classified direction and convenience methods.
 | `IsBuy()` | `bool` | (flags & TICK_FLAG_BUY) != 0 |
 | `IsSell()` | `bool` | (flags & TICK_FLAG_SELL) != 0 |
 | `HasBidAsk()` | `bool` | Valid non-crossed bid-ask pair |
-| `HasTrade()` | `bool` | last > 0 && volume > 0 |
+| `HasTrade()` | `bool` | last > 0 and usable trade volume > 0 |
+| `TradeVolume()` | `double` | `volume_real` when available, otherwise `volume` |
 | `LogReturnFrom(prev)` | `double` | ln(last / prev) |
 | `FromMqlTick(src)` | `void` | Populate from MqlTick |
 
@@ -26,10 +27,18 @@ Enhanced tick with pre-classified direction and convenience methods.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `Spread()` | `double` | ask − bid |
-| `MidPrice()` | `double` | (ask+bid)/2 |
-| `RelativeSpread()` | `double` | (ask−bid) / mid |
+| `Spread()` | `double` | ask − bid for a valid quote, otherwise 0 |
+| `MidPrice()` | `double` | (ask+bid)/2 for a valid quote, otherwise 0 |
+| `RelativeSpread()` | `double` | (ask−bid) / mid for a valid quote |
 | `LogBidAskRatio()` | `double` | ln(ask/bid) |
+
+### MqtTrade
+
+| Field / Method | Type / Returns | Description |
+|----------------|----------------|-------------|
+| `volume` | `ulong` | Integer execution volume retained for compatibility |
+| `volume_real` | `double` | Higher-precision execution volume when available |
+| `TradeVolume()` | `double` | `volume_real` when positive, otherwise `volume` |
 
 ### MqtOrderBookSnapshot
 
@@ -55,14 +64,37 @@ Enhanced tick with pre-classified direction and convenience methods.
 |-------|------|---------|-------------|
 | `symbol` | `string` | `_Symbol` | Trading symbol |
 | `tick_buffer_size` | `int` | 10000 | Tick collector capacity |
+| `quote_buffer_size` | `int` | 10000 | Quote collector capacity |
+| `trade_buffer_size` | `int` | 10000 | Trade collector capacity |
+| `book_snapshot_count` | `int` | 1000 | DOM snapshot capacity |
 | `kyle_regression_window` | `int` | 50 | OLS window for Kyle's lambda |
 | `vpin_bucket_count` | `int` | 50 | VPIN volume buckets |
+| `volatility_lookback` | `int` | 100 | RV averaging window |
+| `spread_lookback` | `int` | 100 | Spread averaging window |
+| `depth_levels` | `int` | 10 | DOM levels included in depth metrics |
+| `duration_lookback` | `int` | 100 | Duration averaging window |
+| `cvd_lookback` | `int` | 100 | CVD observation window |
+| `noise_lookback` | `int` | 50 | Noise estimation window |
+| `hasbrouck_lags` | `int` | 10 | Information-share lag count |
+| `signature_max_lag` | `int` | 100 | Volatility-signature lag limit |
+| `intensity_interval_sec` | `int` | 60 | Intensity aggregation interval |
+| `regime_lookback` | `int` | 50 | Regime detector window |
+| `volume_profile_bins` | `int` | 24 | Volume-profile price bins |
+| `bucket_volume_multiplier` | `double` | 1.0 | VPIN bucket-size multiplier |
+| `impact_spread_threshold` | `double` | 0.005 | Stressed-spread threshold |
+| `impact_vol_threshold` | `double` | 0.02 | Stressed-volatility threshold |
+| `toxicity_threshold` | `double` | 2.0 | VPIN toxicity z-score threshold |
+| `use_flags_classification` | `bool` | true | Prefer terminal buy/sell flags |
+| `enable_book_depth` | `bool` | false | Subscribe to DOM |
+| `adaptive_buffers` | `bool` | false | Grow collectors instead of evicting |
+| `log_errors` | `bool` | true | Print initialization/data errors |
 | `active_modules` | `uint` | ALL | Bitmask of ENUM_MQT_MODULE_FLAG |
 
-| Method | Description |
-|--------|-------------|
-| `SetHighFreq(buf)` | HFT preset: 50K buffer, 20-window Kyle, 50 vol lookback |
-| `SetAnalysis(buf)` | Research preset: 10K buffer, 100-window Kyle, 200 vol lookback |
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `Validate()` | `bool` | Verify symbol, sizes, lookbacks, thresholds, and active modules |
+| `SetHighFreq(buf)` | `void` | HFT preset: 50K buffer, 20-window Kyle, 50 vol lookback, tighter thresholds |
+| `SetAnalysis(buf)` | `void` | Research preset: 10K buffer, 100-window Kyle, 200 vol lookback |
 
 ---
 
@@ -82,6 +114,7 @@ Circular buffer of MqtTick with automatic direction classification.
 | `GetAt(index, out)` | `bool` | Read element by logical index |
 | `GetLast(out)` | `bool` | Read most recent tick |
 | `Count()` | `int` | Number of buffered ticks |
+| `Capacity()` | `int` | Current capacity |
 | `Clear()` | `void` | Reset buffer |
 | `Symbol()` | `string` | Symbol name |
 
@@ -118,10 +151,12 @@ Circular buffer of MqtTrade with aggressor detection.
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `Init(symbol)` | `bool` | Initialise |
-| `AddTrade(price, vol, flags, time_msc)` | `bool` | Add trade from price/volume |
-| `AddFromTick(MqlTick&)` | `bool` | Extract trade from tick |
+| `AddTrade(price, vol, flags, time_msc, volume_real)` | `bool` | Add trade from price/volume; the fifth argument is optional |
+| `AddFromTick(MqlTick&)` | `bool` | Extract trade and preserve `volume_real` |
 | `GetLast(out)` | `bool` | Most recent trade |
 | `Count()` | `int` | Buffer count |
+| `Capacity()` | `int` | Current capacity |
+| `SetAdaptive(bool)` | `void` | Grow instead of evicting when full |
 
 ---
 
@@ -206,9 +241,11 @@ Volume-synchronised Probability of Informed Trading.
 | `InitFromAverageVolume(symbol)` | `void` | Compute bucket from D1 avg volume |
 | `InitAdaptive(symbol, sampleTicks)` | `void` | Compute bucket from live tick sample |
 | `AddTrade(price, volume, direction)` | `bool` | Classify trade into current bucket |
-| `CurrentVPIN()` | `double` | VPIN of last completed bucket |
+| `CurrentVPIN()` | `double` | Most recent completed bucket, or partial bucket before first completion |
 | `AverageVPIN(lookback)` | `double` | Rolling mean VPIN |
 | `VPINStd(lookback)` | `double` | Rolling std dev |
+| `SetBucketCount(buckets)` | `void` | Configure the number of buckets in the VPIN window |
+| `ScaleBucketVolume(multiplier)` | `void` | Scale the calibrated bucket volume |
 | `IsToxic(lookback, threshold)` | `bool` | VPIN z-score > threshold |
 | `ToxicityZScore(lookback)` | `double` | Current z-score |
 
@@ -516,6 +553,9 @@ Threshold-based market regime classification.
 
 ### CMqtHasbrouckInfoShare
 
+Trade-sign, Hasbrouck-style approximation for a single price series; it is
+not the full multi-price vector error-correction information-share model.
+
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `SetLags(lags)` | `void` | VAR lag count |
@@ -585,21 +625,20 @@ typedef void (*MqtOverflowCallback)(string symbol, int dropped_count, int module
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `Init(config)` | `bool` | Initialise all selected modules |
-| `SetExternals(tick, quote, trade, book)` | `void` | Use externally-owned collectors |
-| `OnTick(MqlTick&)` | `bool` | Route tick to all modules |
-| `OnBookEvent(string&)` | `bool` | Take DOM snapshot, route to depth + resiliency |
-| `OnTrade(price, vol, flags, time_msc)` | `bool` | Route trade to resiliency + info share |
-| `OnTimer()` | `bool` | Compute intensity, flush flow |
+| `Init(config)` | `bool` | Validate and initialise selected modules and dependencies |
+| `SetExternals(tick, quote, trade, book)` | `void` | Bind caller-owned collectors before `Init()`; existing data is preserved |
+| `OnTick(const MqlTick&)` | `bool` | Route tick to all relevant modules |
+| `OnBookEvent(const string&)` | `bool` | Take DOM snapshot, route to depth + resiliency |
+| `OnTrade(price, vol, flags, time_msc)` | `bool` | Route an external trade through order flow, impact, duration, and resiliency |
+| `OnTimer()` | `bool` | Refresh windowed volatility, noise, signature, and intensity estimators |
 | `SetOverloaded(bool)` | `void` | Enable/disable graceful degradation |
 | `SetOverflowCallback(cb)` | `void` | Receive overflow notifications |
 | `ComputeStats(stats)` | `bool` | Aggregate all module outputs |
-| `Shutdown()` | `void` | Clean up (called in destructor) |
+| `Shutdown()` | `void` | Release owned modules and make Init idempotent |
 | `DroppedCount()` | `int` | Total overflow drops |
 | `Ticks()` | `CMqtTickCollector*` | Access tick collector |
 | `Kyle()` | `CMqtKyleLambda*` | Access Kyle lambda |
 | `Score()` | `CMqtMicrostructureScore*` | Access composite score |
-| *(28 accessors total)* | | One per module |
 
 ---
 

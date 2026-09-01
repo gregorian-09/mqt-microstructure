@@ -19,7 +19,7 @@ Covers tick-level data collection, liquidity analysis, order flow, price impact,
 | **Advanced Models** | `CMqtMarketMakerModel`, `CMqtMicrostructureScore`, `CMqtRegimeDetector`, `CMqtLiquiditySurface` | Spread decomposition, composite score, 4-regime detection, liquidity surface |
 | **Book Analytics** | `CMqtBookResiliency` | Post-trade depth recovery rate & elasticity |
 | **Volume Profile** | `CMqtVolumeProfile` | Price-bin distribution, POC, value area, entropy, skew |
-| **Information Share** | `CMqtHasbrouckInfoShare` | VAR-based permanent vs. temporary impact decomposition |
+| **Information Share** | `CMqtHasbrouckInfoShare` | Trade-sign, Hasbrouck-style permanent vs. temporary impact approximation |
 | **Infrastructure** | `CMqtEventCoordinator`, `CMqtFileSerializer`, `CMqtHistoryPlayer`, `CMqtTickAggregator` | Central orchestrator, binary serialization, historical replay, tick-to-OHLC |
 
 ---
@@ -36,17 +36,25 @@ int OnInit() {
    cfg.symbol = _Symbol;
    cfg.SetHighFreq(50000);
    cfg.active_modules = MQT_MODULE_ALL;
-   return ms.Init(cfg) ? INIT_SUCCEEDED : INIT_FAILED;
+   if (!ms.Init(cfg)) return INIT_FAILED;
+   EventSetTimer(cfg.intensity_interval_sec);
+   return INIT_SUCCEEDED;
 }
 
-void OnTick()              { ms.OnTick(_LastTick); }
-void OnBookEvent(string &s) { ms.OnBookEvent(s);  }
+void OnTick() {
+   MqlTick tick;
+   if (SymbolInfoTick(_Symbol, tick))
+      ms.OnTick(tick);
+}
+void OnBookEvent(const string &s) { ms.OnBookEvent(s); }
 void OnTimer()             { ms.OnTimer();         }
 
 void OnDeinit(const int) {
    MqtMicrostructureStats stats;
    ms.ComputeStats(stats);
    Print(stats.ToString());
+   EventKillTimer();
+   ms.Shutdown();
 }
 ```
 
@@ -71,7 +79,7 @@ include/
     MarketModels.mqh               # Spread decomposition, score, regime, liquidity surface
     BookResiliency.mqh             # Order book recovery after trades
     VolumeProfile.mqh              # Volume distribution across price bins
-    InfoShare.mqh                  # Hasbrouck information share
+    InfoShare.mqh                  # Hasbrouck-style trade-sign approximation
     Serialization.mqh              # Binary file I/O for stats and snapshots
     Backtest.mqh                   # History player and tick aggregator
     EventCoordinator.mqh           # Central orchestrator wiring all modules together
@@ -89,7 +97,10 @@ docs/
 
 - **MetaTrader 5** build 1720 or later
 - Symbol must have tick history available for `CopyTicksRange`
-- Depth of Market requires broker support (`MarketBookAdd`/`MarketBookGet`)
+- Depth of Market requires broker support (`MarketBookAdd`/`MarketBookGet`) and
+  `cfg.enable_book_depth = true`; the subscription is released by `Shutdown()`.
+- `volume_real` is used whenever the terminal provides it; integer volume is a
+  fallback for symbols that only expose tick volume.
 
 ---
 

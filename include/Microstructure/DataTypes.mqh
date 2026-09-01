@@ -82,7 +82,13 @@ struct MqtTick
    /** @return true if we have a valid (non-crossed) bid-ask pair. */
    bool HasBidAsk() const { return !IsCrossed() && bid > 0 && ask > 0; }
    /** @return true if this tick carries a trade (last > 0 and volume > 0). */
-   bool HasTrade() const { return last > 0 && volume > 0; }
+   double TradeVolume() const
+   {
+      return (volume_real > 0) ? volume_real : (double)volume;
+   }
+
+   /** @return true if this tick carries a trade with usable volume. */
+   bool HasTrade() const { return last > 0 && TradeVolume() > 0; }
 
    /**
    * Populate this struct from the raw MQL5 MqlTick.
@@ -97,6 +103,7 @@ struct MqtTick
       volume = src.volume;
       volume_real = src.volume_real;
       flags = src.flags;
+      direction = MQT_TICK_UNKNOWN;
    }
 };
 
@@ -123,19 +130,22 @@ struct MqtQuote
    }
 
    /** @return Spread or 0. */
-   double Spread() const { return (ask > 0 && bid > 0) ? ask - bid : 0; }
-   /** @return (ask+bid)/2 or 0. */
-   double MidPrice() const { return (ask + bid) * 0.5; }
+   double Spread() const { return (ask > bid && bid > 0) ? ask - bid : 0; }
+   /** @return (ask+bid)/2 for a valid quote, otherwise 0. */
+   double MidPrice() const
+   {
+      return (bid > 0 && ask > bid) ? (ask + bid) * 0.5 : 0;
+   }
    /** @return ln(ask/bid) or 0. */
    double LogBidAskRatio() const
    {
       return (bid > 0 && ask > 0) ? MathLog(ask / bid) : 0;
    }
-   /** @return (ask-bid)/mid or 0. */
+   /** @return (ask-bid)/mid for a valid quote, otherwise 0. */
    double RelativeSpread() const
    {
       double mid = MidPrice();
-      return (mid > 0) ? (ask - bid) / mid : 0;
+      return (mid > 0 && Spread() > 0) ? Spread() / mid : 0;
    }
 };
 
@@ -149,14 +159,21 @@ struct MqtTrade
    long      time_msc;                /*!< Millisecond timestamp */
    double    price;                   /*!< Execution price */
    ulong     volume;                  /*!< Executed volume */
+   double    volume_real;             /*!< Executed volume with greater accuracy */
    ENUM_MQT_TRADE_DIRECTION aggressor;/*!< Inferred aggressor direction */
    bool      is_aggressive;           /*!< True if direction is not NEUTRAL */
 
    MqtTrade()
    {
-      time_msc = 0; price = 0; volume = 0;
+      time_msc = 0; price = 0; volume = 0; volume_real = 0;
       aggressor = MQT_TRADE_NEUTRAL;
       is_aggressive = false;
+   }
+
+   /** @return volume_real when available, otherwise integer volume. */
+   double TradeVolume() const
+   {
+      return (volume_real > 0) ? volume_real : (double)volume;
    }
 };
 
@@ -175,6 +192,12 @@ struct MqtOrderBookLevel
    MqtOrderBookLevel()
    {
       price = 0; volume = 0; volume_real = 0;
+   }
+
+   /** @return volume_real when available, otherwise integer volume. */
+   double EffectiveVolume() const
+   {
+      return (volume_real > 0) ? volume_real : MathMax(0.0, (double)volume);
    }
 };
 
@@ -241,24 +264,33 @@ struct MqtOrderBookSnapshot
    */
    double WeightedAveragePrice(double notional, ENUM_MQT_BOOK_SIDE side) const
    {
+      if (notional <= 0 || (side != MQT_BOOK_BID && side != MQT_BOOK_ASK))
+         return 0;
+
       double remaining = notional;
       double total_cost = 0;
       int n = (side == MQT_BOOK_BID) ? bid_count : ask_count;
+      n = MathMax(0, MathMin(n, MQT_MAX_BOOK_DEPTH));
 
       for (int i = 0; i < n && remaining > 0; i++)
       {
          double level_vol = (side == MQT_BOOK_BID) ?
-            (double)bids[i].volume : (double)asks[i].volume;
+            bids[i].EffectiveVolume() : asks[i].EffectiveVolume();
          double level_price = (side == MQT_BOOK_BID) ?
             bids[i].price : asks[i].price;
+
+         if (level_price <= 0 || level_vol <= 0)
+            continue;
 
          double filled = MathMin(remaining, level_vol);
          total_cost += filled * level_price;
          remaining -= filled;
       }
 
-      double filled_total = notional - remaining;
-      return (filled_total > 0) ? total_cost / filled_total : 0;
+      if (remaining > 0)
+         return 0;
+
+      return total_cost / notional;
    }
 };
 
@@ -385,11 +417,12 @@ struct MqtOHLC
    double    low;         /*!< Low price */
    double    close;       /*!< Close price */
    long      volume;      /*!< Total volume in bar */
+   double    volume_real; /*!< Total volume with greater accuracy */
 
    MqtOHLC()
    {
       time_msc = 0; open = 0; high = 0;
-      low = 0; close = 0; volume = 0;
+      low = 0; close = 0; volume = 0; volume_real = 0;
    }
 };
 

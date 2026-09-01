@@ -37,6 +37,11 @@ public:
      *  @return true on success. */
    bool LoadRange(string symbol, datetime from, datetime to, int max_ticks = 500000)
    {
+      if (symbol == "" || from < 0 || to <= from || max_ticks <= 0)
+      {
+         m_error = MQT_ERR_INVALID_PARAM;
+         return false;
+      }
       m_symbol = symbol;
       m_position = 0;
 
@@ -67,6 +72,11 @@ public:
      *  @return true on success. */
    bool LoadCount(string symbol, datetime from, int count)
    {
+      if (symbol == "" || from < 0 || count <= 0)
+      {
+         m_error = MQT_ERR_INVALID_PARAM;
+         return false;
+      }
       m_symbol = symbol;
       m_position = 0;
 
@@ -110,7 +120,8 @@ public:
 
       for (int i = 0; i < limit && m_position < m_total; i++)
       {
-         collector.AddSimple(m_ticks[m_position]);
+         if (!collector.AddSimple(m_ticks[m_position]))
+            break;
          m_position++;
          fed++;
       }
@@ -134,10 +145,11 @@ public:
 
       for (int i = 0; i < limit && m_position < m_total; i++)
       {
-         if (m_ticks[m_position].last > 0 && m_ticks[m_position].volume > 0)
+         if (m_ticks[m_position].last > 0 &&
+             (m_ticks[m_position].volume_real > 0 || m_ticks[m_position].volume > 0))
          {
-            collector.AddFromTick(m_ticks[m_position]);
-            fed++;
+            if (collector.AddFromTick(m_ticks[m_position]))
+               fed++;
          }
          m_position++;
       }
@@ -182,6 +194,7 @@ private:
    double    m_bar_low;
    double    m_bar_close;
    long      m_bar_volume;
+   double    m_bar_volume_real;
    bool      m_in_bar;
 
 public:
@@ -197,6 +210,7 @@ public:
       m_bar_low = 0;
       m_bar_close = 0;
       m_bar_volume = 0;
+      m_bar_volume_real = 0;
       m_in_bar = false;
       ArrayResize(m_bars, m_capacity);
    }
@@ -225,9 +239,13 @@ public:
          m_bar_low = tick.last;
          m_bar_close = tick.last;
          m_bar_volume = (long)tick.volume;
+         m_bar_volume_real = tick.TradeVolume();
          m_in_bar = true;
          return true;
       }
+
+      if (bar_start < m_bar_start_msc)
+         return false;
 
       if (bar_start == m_bar_start_msc)
       {
@@ -235,6 +253,7 @@ public:
          m_bar_low = (m_bar_low > 0) ? MathMin(m_bar_low, tick.last) : tick.last;
          m_bar_close = tick.last;
          m_bar_volume += (long)tick.volume;
+         m_bar_volume_real += tick.TradeVolume();
          return true;
       }
 
@@ -251,6 +270,7 @@ public:
       m_bars[m_count].low = m_bar_low;
       m_bars[m_count].close = m_bar_close;
       m_bars[m_count].volume = m_bar_volume;
+      m_bars[m_count].volume_real = m_bar_volume_real;
       m_count++;
 
       m_bar_start_msc = bar_start;
@@ -259,6 +279,7 @@ public:
       m_bar_low = tick.last;
       m_bar_close = tick.last;
       m_bar_volume = (long)tick.volume;
+      m_bar_volume_real = tick.TradeVolume();
 
       return true;
    }
@@ -281,6 +302,7 @@ public:
       m_count = 0;
       m_in_bar = false;
       m_bar_volume = 0;
+      m_bar_volume_real = 0;
       m_bar_start_msc = 0;
    }
 };

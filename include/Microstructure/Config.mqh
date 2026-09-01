@@ -2,7 +2,7 @@
  * @file Config.mqh
  * @brief Single configuration struct consumed by CMqtEventCoordinator.
  *
- * Use MqtConfig().SetHighFreq() or .SetAnalysis() for common presets.
+ * Create MqtConfig and call SetHighFreq() or SetAnalysis() for common presets.
  * Active modules are selected via the active_modules bitmask using
  * ENUM_MQT_MODULE_FLAG values.
  */
@@ -92,7 +92,7 @@ struct MqtConfig
    }
 
    /**
-   * High-frequency trading preset.
+    * High-frequency trading preset.
    *
    * Larger tick buffer, shorter regression windows, tighter thresholds.
    *
@@ -101,10 +101,15 @@ struct MqtConfig
    void SetHighFreq(int tick_buf = 50000)
    {
       tick_buffer_size      = tick_buf;
+      quote_buffer_size     = tick_buf;
+      trade_buffer_size     = tick_buf;
       kyle_regression_window = 20;
       volatility_lookback   = 50;
       hasbrouck_lags        = 5;
       duration_lookback     = 200;
+      impact_spread_threshold = 0.003;
+      impact_vol_threshold    = 0.015;
+      toxicity_threshold      = 2.5;
    }
 
    /**
@@ -117,10 +122,41 @@ struct MqtConfig
    void SetAnalysis(int tick_buf = 10000)
    {
       tick_buffer_size      = tick_buf;
+      quote_buffer_size     = tick_buf;
+      trade_buffer_size     = tick_buf;
       kyle_regression_window = 100;
       volatility_lookback   = 200;
       hasbrouck_lags        = 20;
       duration_lookback     = 50;
+   }
+
+   /** Validate values before they reach module constructors. */
+   bool Validate() const
+   {
+      if (symbol == "" || active_modules == 0)
+         return false;
+
+      if (tick_buffer_size <= 0 || quote_buffer_size <= 0 ||
+          trade_buffer_size <= 0 || book_snapshot_count <= 0)
+         return false;
+
+      if (kyle_regression_window < 3 || vpin_bucket_count < 2 ||
+          volatility_lookback < 2 || spread_lookback < 1 ||
+          depth_levels < 1 || duration_lookback < 1 || cvd_lookback < 1 ||
+          noise_lookback < 4 || hasbrouck_lags < 2 || signature_max_lag < 1 ||
+          intensity_interval_sec < 1 || regime_lookback < 1 ||
+          volume_profile_bins < 2)
+         return false;
+
+      if (bucket_volume_multiplier <= 0 || impact_spread_threshold < 0 ||
+          impact_vol_threshold < 0 || toxicity_threshold < 0)
+         return false;
+
+      if (depth_levels > MQT_MAX_BOOK_DEPTH || hasbrouck_lags > 50 ||
+          signature_max_lag > MQT_SIGNATURE_LAGS)
+         return false;
+
+      return true;
    }
 };
 

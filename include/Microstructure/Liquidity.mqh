@@ -14,16 +14,43 @@ private:
    double m_effective_spread_buffer[]; /*!< Rolling buffer of effective spreads. */
    double m_realized_spread_buffer[];  /*!< Rolling buffer of realized spreads. */
    int    m_buffer_size;
-   int    m_quote_count;
-   double m_last_mid;
+   int    m_quoted_count;
+   int    m_effective_count;
+   int    m_realized_count;
+   long   m_last_quoted_time;
+   long   m_last_effective_time;
+   long   m_last_realized_time;
+
+   void Append(double &buffer[], int &count, double value)
+   {
+      if (count < m_buffer_size)
+      {
+         buffer[count] = value;
+         count++;
+         return;
+      }
+
+      for (int i = 1; i < m_buffer_size; i++)
+         buffer[i - 1] = buffer[i];
+      buffer[m_buffer_size - 1] = value;
+   }
+
+   bool LastTick(MqtTick &tick)
+   {
+      return m_tick_collector != NULL && m_tick_collector.GetLast(tick);
+   }
 
 public:
    CMqtSpreadAnalyzer()
    {
       m_tick_collector = NULL;
       m_buffer_size = 1000;
-      m_quote_count = 0;
-      m_last_mid = 0;
+      m_quoted_count = 0;
+      m_effective_count = 0;
+      m_realized_count = 0;
+      m_last_quoted_time = 0;
+      m_last_effective_time = 0;
+      m_last_realized_time = 0;
       ArrayResize(m_quoted_spread_buffer, m_buffer_size);
       ArrayResize(m_effective_spread_buffer, m_buffer_size);
       ArrayResize(m_realized_spread_buffer, m_buffer_size);
@@ -34,9 +61,13 @@ public:
    CMqtSpreadAnalyzer(CMqtTickCollector *collector, int buffer_size = 1000)
    {
       m_tick_collector = collector;
-      m_buffer_size = buffer_size;
-      m_quote_count = 0;
-      m_last_mid = 0;
+      m_buffer_size = MathMax(1, buffer_size);
+      m_quoted_count = 0;
+      m_effective_count = 0;
+      m_realized_count = 0;
+      m_last_quoted_time = 0;
+      m_last_effective_time = 0;
+      m_last_realized_time = 0;
       ArrayResize(m_quoted_spread_buffer, m_buffer_size);
       ArrayResize(m_effective_spread_buffer, m_buffer_size);
       ArrayResize(m_realized_spread_buffer, m_buffer_size);
@@ -52,16 +83,24 @@ public:
    double QuotedSpread()
    {
       MqtTick tick;
-      if (!m_tick_collector.GetLast(tick))
+      if (!LastTick(tick))
          return 0;
 
-      if (tick.IsCrossed())
+      if (!tick.HasBidAsk())
          return 0;
 
       double spread = tick.Spread();
       double mid = tick.MidPrice();
       if (mid > 0)
-         return spread / mid;
+      {
+         double result = spread / mid;
+         if (tick.time_msc != m_last_quoted_time)
+         {
+            Append(m_quoted_spread_buffer, m_quoted_count, result);
+            m_last_quoted_time = tick.time_msc;
+         }
+         return result;
+      }
       return 0;
    }
 
@@ -69,10 +108,10 @@ public:
    double EffectiveSpread()
    {
       MqtTick tick;
-      if (!m_tick_collector.GetLast(tick))
+      if (!LastTick(tick))
          return 0;
 
-      if (tick.IsCrossed())
+      if (!tick.HasBidAsk())
          return 0;
 
       double mid = tick.MidPrice();
@@ -81,14 +120,15 @@ public:
 
       double eff = 0;
       if (tick.direction == MQT_TICK_BUY && tick.last > 0 && tick.ask > 0)
-         eff = 2.0 * (tick.last - mid) / mid;
+         eff = 2.0 * MathAbs(tick.last - mid) / mid;
       else if (tick.direction == MQT_TICK_SELL && tick.last > 0 && tick.bid > 0)
-         eff = 2.0 * (mid - tick.last) / mid;
+         eff = 2.0 * MathAbs(tick.last - mid) / mid;
 
-      if (m_quote_count < m_buffer_size)
+      if (tick.HasTrade() && tick.direction != MQT_TICK_UNKNOWN &&
+          tick.time_msc != m_last_effective_time)
       {
-         m_effective_spread_buffer[m_quote_count] = eff;
-         m_quote_count++;
+         Append(m_effective_spread_buffer, m_effective_count, eff);
+         m_last_effective_time = tick.time_msc;
       }
 
       return eff;
@@ -98,32 +138,42 @@ public:
      *  @return Realized spread after hold_ticks. */
    double RealizedSpread(int hold_ticks = 5)
    {
-      MqtTick current, future;
-      if (!m_tick_collector.GetLast(current))
+      MqtTick observed, future;
+      if (!LastTick(future) || hold_ticks < 1)
          return 0;
 
-      if (m_tick_collector.Count() <= hold_ticks)
+      int count = m_tick_collector.Count();
+      if (count <= hold_ticks || !m_tick_collector.GetAt(count - 1 - hold_ticks, observed))
          return 0;
 
-      if (!m_tick_collector.GetAt(m_tick_collector.Count() - 1 - hold_ticks, future))
+      if (observed.time_msc == m_last_realized_time)
          return 0;
 
-      double mid_current = current.MidPrice();
+      double mid_observed = observed.MidPrice();
       double mid_future = future.MidPrice();
-
-      if (mid_current <= 0 || mid_future <= 0)
+      if (mid_observed <= 0 || mid_future <= 0 || !observed.HasTrade() ||
+          !observed.HasBidAsk() || !future.HasBidAsk())
          return 0;
 
-      double realized = 0;
-      if (current.direction == MQT_TICK_BUY)
-         realized = 2.0 * (mid_future - mid_current) / mid_current;
-      else if (current.direction == MQT_TICK_SELL)
-         realized = 2.0 * (mid_current - mid_future) / mid_current;
+      double effective = 0;
+      if (observed.direction == MQT_TICK_BUY)
+         effective = 2.0 * (observed.last - mid_observed) / mid_observed;
+      else if (observed.direction == MQT_TICK_SELL)
+         effective = 2.0 * (mid_observed - observed.last) / mid_observed;
+      else
+         return 0;
 
-      if (m_quote_count < m_buffer_size)
+      double adverse = 0;
+      if (observed.direction == MQT_TICK_BUY)
+         adverse = 2.0 * (mid_future - mid_observed) / mid_observed;
+      else
+         adverse = 2.0 * (mid_observed - mid_future) / mid_observed;
+
+      double realized = effective - adverse;
+      if (observed.time_msc != m_last_realized_time)
       {
-         m_realized_spread_buffer[m_quote_count] = realized;
-         m_quote_count++;
+         Append(m_realized_spread_buffer, m_realized_count, realized);
+         m_last_realized_time = observed.time_msc;
       }
 
       return realized;
@@ -140,47 +190,42 @@ public:
      *  @return Average quoted spread over lookback. */
    double AverageQuotedSpread(int lookback = 100)
    {
-      if (m_quote_count == 0)
+      if (m_quoted_count == 0)
          return 0;
 
-      int n = MathMin(lookback, m_quote_count);
+      int n = MathMin(MathMax(1, lookback), m_quoted_count);
       double sum = 0;
-      int valid = 0;
 
-      for (int i = 0; i < n; i++)
-      {
-         if (m_quoted_spread_buffer[i] > 0)
-         {
-            sum += m_quoted_spread_buffer[i];
-            valid++;
-         }
-      }
-
-      return (valid > 0) ? sum / valid : 0;
+      for (int i = m_quoted_count - n; i < m_quoted_count; i++)
+         sum += m_quoted_spread_buffer[i];
+      return sum / n;
    }
 
    /** @param lookback Number of past observations.
      *  @return Average effective spread over lookback. */
    double AverageEffectiveSpread(int lookback = 100)
    {
-      if (m_quote_count == 0)
+      if (m_effective_count == 0)
          return 0;
 
-      int n = MathMin(lookback, m_quote_count);
+      int n = MathMin(MathMax(1, lookback), m_effective_count);
       double sum = 0;
-      int valid = 0;
 
-      for (int i = m_quote_count - n; i < m_quote_count; i++)
-      {
-         int idx = i % m_buffer_size;
-         if (m_effective_spread_buffer[idx] > 0)
-         {
-            sum += m_effective_spread_buffer[idx];
-            valid++;
-         }
-      }
+      for (int i = m_effective_count - n; i < m_effective_count; i++)
+         sum += m_effective_spread_buffer[i];
+      return sum / n;
+   }
 
-      return (valid > 0) ? sum / valid : 0;
+   /** @param lookback Number of realized-spread observations. */
+   double AverageRealizedSpread(int lookback = 100)
+   {
+      if (m_realized_count == 0)
+         return 0;
+      int n = MathMin(MathMax(1, lookback), m_realized_count);
+      double sum = 0;
+      for (int i = m_realized_count - n; i < m_realized_count; i++)
+         sum += m_realized_spread_buffer[i];
+      return sum / n;
    }
 
    /** @return Spread cost per share (half the effective spread). */
@@ -190,10 +235,19 @@ public:
       return eff * 0.5;
    }
 
+   bool HasData() const { return m_quoted_count > 0 || m_effective_count > 0; }
+   bool HasQuotedData() const { return m_quoted_count > 0; }
+   bool HasEffectiveData() const { return m_effective_count > 0; }
+
    /** Clear all spread history. */
    void Reset()
    {
-      m_quote_count = 0;
+      m_quoted_count = 0;
+      m_effective_count = 0;
+      m_realized_count = 0;
+      m_last_quoted_time = 0;
+      m_last_effective_time = 0;
+      m_last_realized_time = 0;
       ArrayInitialize(m_quoted_spread_buffer, 0);
       ArrayInitialize(m_effective_spread_buffer, 0);
       ArrayInitialize(m_realized_spread_buffer, 0);
@@ -225,7 +279,7 @@ public:
       m_book_collector = collector;
       m_bid_depth_avg = 0;
       m_ask_depth_avg = 0;
-      m_depth_levels = levels;
+      m_depth_levels = MathMax(1, MathMin(levels, MQT_MAX_BOOK_DEPTH));
    }
 
    /** @param collector Order-book collector to use. */
@@ -244,13 +298,13 @@ public:
    double TotalBidDepth()
    {
       MqtOrderBookSnapshot snap;
-      if (!m_book_collector.GetLast(snap))
+      if (m_book_collector == NULL || !m_book_collector.GetLast(snap))
          return 0;
 
       double total = 0;
       int n = MathMin(snap.bid_count, m_depth_levels);
       for (int i = 0; i < n; i++)
-         total += (double)snap.bids[i].volume;
+         total += snap.bids[i].EffectiveVolume();
 
       return total;
    }
@@ -259,13 +313,13 @@ public:
    double TotalAskDepth()
    {
       MqtOrderBookSnapshot snap;
-      if (!m_book_collector.GetLast(snap))
+      if (m_book_collector == NULL || !m_book_collector.GetLast(snap))
          return 0;
 
       double total = 0;
       int n = MathMin(snap.ask_count, m_depth_levels);
       for (int i = 0; i < n; i++)
-         total += (double)snap.asks[i].volume;
+         total += snap.asks[i].EffectiveVolume();
 
       return total;
    }
@@ -288,13 +342,15 @@ public:
    double DepthAtLevel(int level, ENUM_MQT_BOOK_SIDE side)
    {
       MqtOrderBookSnapshot snap;
-      if (!m_book_collector.GetLast(snap))
+      if (m_book_collector == NULL || !m_book_collector.GetLast(snap))
          return 0;
 
+      if (level < 0)
+         return 0;
       if (side == MQT_BOOK_BID && level < snap.bid_count)
-         return (double)snap.bids[level].volume;
+         return snap.bids[level].EffectiveVolume();
       else if (side == MQT_BOOK_ASK && level < snap.ask_count)
-         return (double)snap.asks[level].volume;
+         return snap.asks[level].EffectiveVolume();
 
       return 0;
    }
@@ -304,23 +360,9 @@ public:
    double WeightedAveragePrice(double notional)
    {
       MqtOrderBookSnapshot snap;
-      if (!m_book_collector.GetLast(snap))
+      if (m_book_collector == NULL || !m_book_collector.GetLast(snap))
          return 0;
-
-      double remaining = notional;
-      double total_cost = 0;
-
-      for (int i = 0; i < snap.ask_count && remaining > 0; i++)
-      {
-         double filled = MathMin(remaining, (double)snap.asks[i].volume);
-         total_cost += filled * snap.asks[i].price;
-         remaining -= filled;
-      }
-
-      if (notional > 0 && remaining < notional)
-         return total_cost / (notional - remaining);
-
-      return 0;
+      return snap.WeightedAveragePrice(notional, MQT_BOOK_ASK);
    }
 
    /** @param notional Notional to execute.
@@ -329,11 +371,15 @@ public:
    double MarketImpactCost(double notional, ENUM_MQT_BOOK_SIDE side)
    {
       MqtOrderBookSnapshot snap;
-      if (!m_book_collector.GetLast(snap))
+      if (m_book_collector == NULL || !m_book_collector.GetLast(snap) ||
+          notional <= 0 || (side != MQT_BOOK_BID && side != MQT_BOOK_ASK))
          return 0;
 
+      int count = (side == MQT_BOOK_ASK) ? snap.ask_count : snap.bid_count;
+      if (count <= 0)
+         return 0;
       double best_price = (side == MQT_BOOK_ASK) ? snap.asks[0].price : snap.bids[0].price;
-      double exec_price = WeightedAveragePrice(notional);
+      double exec_price = snap.WeightedAveragePrice(notional, side);
 
       if (best_price > 0 && exec_price > 0)
       {
@@ -350,12 +396,16 @@ public:
      *  @return Average total depth (bid+ask) across lookback. */
    double AverageDepth(int lookback = 10)
    {
-      if (m_book_collector.Count() == 0)
+      if (m_book_collector == NULL || m_book_collector.Count() == 0)
+      {
+         m_bid_depth_avg = 0;
+         m_ask_depth_avg = 0;
          return 0;
+      }
 
       double bid_sum = 0;
       double ask_sum = 0;
-      int n = MathMin(lookback, m_book_collector.Count());
+      int n = MathMin(MathMax(1, lookback), m_book_collector.Count());
 
       for (int i = 0; i < n; i++)
       {
@@ -363,9 +413,9 @@ public:
          if (m_book_collector.GetAt(m_book_collector.Count() - 1 - i, snap))
          {
             for (int j = 0; j < MathMin(snap.bid_count, m_depth_levels); j++)
-               bid_sum += (double)snap.bids[j].volume;
+               bid_sum += snap.bids[j].EffectiveVolume();
             for (int j = 0; j < MathMin(snap.ask_count, m_depth_levels); j++)
-               ask_sum += (double)snap.asks[j].volume;
+               ask_sum += snap.asks[j].EffectiveVolume();
          }
       }
 
@@ -374,6 +424,10 @@ public:
 
       return (m_bid_depth_avg + m_ask_depth_avg) * 0.5;
    }
+
+   bool HasData() const { return m_book_collector != NULL && m_book_collector.Count() > 0; }
+   double AverageBidDepth() const { return m_bid_depth_avg; }
+   double AverageAskDepth() const { return m_ask_depth_avg; }
 };
 
 /** Combines spread and depth scores into a single liquidity rating. */
@@ -385,6 +439,7 @@ private:
    double m_spread_weight;
    double m_depth_weight;
    double m_impact_weight;
+   double m_impact_notional;
 
 public:
    CMqtCompositeLiquidity()
@@ -394,6 +449,7 @@ public:
       m_spread_weight = 0.4;
       m_depth_weight = 0.3;
       m_impact_weight = 0.3;
+      m_impact_notional = 1.0;
    }
 
    /** @param spread Underlying spread analyzer.
@@ -418,28 +474,53 @@ public:
       }
    }
 
+   /** Set the reference order size used for the impact component. */
+   void SetImpactNotional(double notional)
+   {
+      if (notional > 0)
+         m_impact_notional = notional;
+   }
+
    /** @return Composite liquidity score in [0, 1]. */
    double Score()
    {
       double spread_score = 0;
       double depth_score = 0;
+      double impact_score = 0;
+      double total_weight = 0;
 
-      if (m_spread != NULL)
+      if (m_spread != NULL && m_spread.HasQuotedData())
       {
          double qs = m_spread.AverageQuotedSpread(50);
          if (qs > 0)
             spread_score = MathExp(-qs * 1000);
          else
             spread_score = 1.0;
+         total_weight += m_spread_weight;
       }
 
-      if (m_depth != NULL)
+      if (m_depth != NULL && m_depth.HasData())
       {
          double depth = m_depth.AverageDepth(10);
-         depth_score = 1.0 - MathExp(-depth / 1000.0);
+         if (depth > 0)
+         {
+            depth_score = 1.0 - MathExp(-depth / 1000.0);
+            total_weight += m_depth_weight;
+
+            double execution_price = m_depth.WeightedAveragePrice(m_impact_notional);
+            if (execution_price > 0)
+            {
+               double impact = m_depth.MarketImpactCost(m_impact_notional, MQT_BOOK_ASK);
+               impact_score = MathExp(-MathMax(0.0, impact) * 1000.0);
+               total_weight += m_impact_weight;
+            }
+         }
       }
 
-      return m_spread_weight * spread_score + m_depth_weight * depth_score;
+      if (total_weight <= 0)
+         return 0;
+      return (m_spread_weight * spread_score + m_depth_weight * depth_score +
+              m_impact_weight * impact_score) / total_weight;
    }
 
    /** @return Categorical rating 1.0–5.0 based on Score(). */

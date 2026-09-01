@@ -1,15 +1,18 @@
-/** @file InfoShare.mqh @brief Hasbrouck information share — permanent vs. temporary price impact decomposition. */
+/** @file InfoShare.mqh @brief Trade-sign impact approximation for information share. */
 
 #include "DataTypes.mqh"
 
 #ifndef MQT_INFO_SHARE_MQH
 #define MQT_INFO_SHARE_MQH
 
-/** Implements Hasbrouck's information share: the fraction of price-discovery variance attributable to permanent (vs. temporary) innovations. */
+/** Estimates a Hasbrouck-style permanent-impact share from signed returns.
+ *  This is a single-price, trade-sign approximation rather than the full
+ *  multi-price vector error-correction information-share procedure. */
 class CMqtHasbrouckInfoShare
 {
 private:
    double   m_price_changes[]; /*!< Ring buffer of price changes. */
+   double   m_trade_signs[];   /*!< Matching trade signs used by the regressions. */
    double   m_innovation[];    /*!< Innovation coefficients per lag. */
    int      m_capacity;
    int      m_count;
@@ -23,37 +26,29 @@ private:
 
    int NextIndex(int idx) const { return (idx + 1) % m_capacity; }
 
-   double ComputeVAR(const double &data[], int n, int lag, double &coeff[], int n_coeff)
+   double ComputeSignedVAR(const double &changes[], const double &signs[], int n, int lag)
    {
-      if (n <= lag + n_coeff + 2)
+      if (n <= lag + 2)
          return 0;
 
-      double x[100], y[100];
-      int m = MathMin(n - lag - 1, 100);
-      m = MathMin(m, 100);
-
-      for (int i = 0; i < m; i++)
-      {
-         y[i] = data[lag + i + 1];
-         x[i] = data[lag + i];
-      }
-
+      int observations = MathMin(n - lag - 1, 100);
       double sum_x = 0, sum_y = 0, sum_xy = 0, sum_xx = 0;
-      for (int i = 0; i < m; i++)
+      for (int i = 0; i < observations; i++)
       {
-         sum_x += x[i];
-         sum_y += y[i];
-         sum_xy += x[i] * y[i];
-         sum_xx += x[i] * x[i];
+         double x = signs[lag + i];
+         double y = changes[lag + i + 1];
+         sum_x += x;
+         sum_y += y;
+         sum_xy += x * y;
+         sum_xx += x * x;
       }
 
-      double mean_x = sum_x / m;
-      double ss_xx = sum_xx - m * mean_x * mean_x;
-
+      double mean_x = sum_x / observations;
+      double mean_y = sum_y / observations;
+      double ss_xx = sum_xx - observations * mean_x * mean_x;
       if (MathAbs(ss_xx) < 1e-15)
          return 0;
-
-      return (sum_xy - m * mean_x * (sum_y / m)) / ss_xx;
+      return (sum_xy - observations * mean_x * mean_y) / ss_xx;
    }
 
 public:
@@ -70,6 +65,7 @@ public:
       m_temp_impact = 0;
       m_error = MQT_ERR_OK;
       ArrayResize(m_price_changes, m_capacity);
+      ArrayResize(m_trade_signs, m_capacity);
       ArrayResize(m_innovation, m_lags);
    }
 
@@ -93,6 +89,7 @@ public:
       }
 
       m_price_changes[m_tail] = price_change;
+      m_trade_signs[m_tail] = MathMax(-1.0, MathMin(1.0, trade_sign));
       m_tail = NextIndex(m_tail);
       m_count++;
 
@@ -100,18 +97,20 @@ public:
          return false;
 
       double tmp[];
+      double signs[];
       ArrayResize(tmp, m_count);
+      ArrayResize(signs, m_count);
       int idx = m_head;
       for (int i = 0; i < m_count; i++)
       {
          tmp[i] = m_price_changes[idx];
+         signs[i] = m_trade_signs[idx];
          idx = NextIndex(idx);
       }
 
-      double coeff[10];
-      for (int lag = 0; lag < m_lags && lag < 10; lag++)
+      for (int lag = 0; lag < m_lags; lag++)
       {
-         m_innovation[lag] = ComputeVAR(tmp, m_count, lag, coeff, 1);
+         m_innovation[lag] = ComputeSignedVAR(tmp, signs, m_count, lag);
       }
 
       double cum_perm = 0;
@@ -156,6 +155,7 @@ public:
       m_perm_impact = 0;
       m_temp_impact = 0;
       ArrayInitialize(m_innovation, 0);
+      ArrayInitialize(m_trade_signs, 0);
    }
 };
 

@@ -41,8 +41,10 @@ classDiagram
         +long time_msc
         +double price
         +ulong volume
+        +double volume_real
         +ENUM_MQT_TRADE_DIRECTION aggressor
         +bool is_aggressive
+        +TradeVolume() double
     }
 
     class MqtOrderBookSnapshot {
@@ -76,6 +78,7 @@ classDiagram
         +uint active_modules
         +SetHighFreq() void
         +SetAnalysis() void
+        +Validate() bool
     }
 ```
 
@@ -92,6 +95,8 @@ classDiagram
         +GetAt(int, MqtTick&) bool
         +GetLast(MqtTick&) bool
         +Count() int
+        +Capacity() int
+        +SetAdaptive(bool) void
         +HistoryTicks(long, long) int
         +Clear() void
     }
@@ -110,6 +115,9 @@ classDiagram
         +AddTrade(double, ulong, uint, long) bool
         +AddFromTick(MqlTick&) bool
         +GetLast(MqtTrade&) bool
+        +Count() int
+        +Capacity() int
+        +SetAdaptive(bool) void
     }
 
     class CMqtOrderBookCollector {
@@ -259,10 +267,12 @@ classDiagram
         -CMqtHasbrouckInfoShare* m_info_share
         -MqtOverflowCallback m_overflow_cb
         +Init(MqtConfig&) bool
-        +OnTick(MqlTick&) bool
-        +OnBookEvent(string&) bool
+        +OnTick(const MqlTick&) bool
+        +OnBookEvent(const string&) bool
         +OnTimer() bool
         +ComputeStats(MqtMicrostructureStats&) bool
+        +Shutdown() void
+        +SetExternals(...) void
         +SetOverloaded(bool) void
         +SetOverflowCallback(MqtOverflowCallback) void
         +DroppedCount() int

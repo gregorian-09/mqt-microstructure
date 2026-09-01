@@ -51,6 +51,15 @@ public:
      *  @return true */
    bool Add(double price, ulong volume, ENUM_MQT_TICK_DIRECTION direction)
    {
+      return AddVolume(price, (double)volume, direction);
+   }
+
+   /** Append a signed volume delta without discarding fractional volume. */
+   bool AddVolume(double price, double volume, ENUM_MQT_TICK_DIRECTION direction)
+   {
+      if (volume <= 0 || (direction != MQT_TICK_BUY && direction != MQT_TICK_SELL))
+         return false;
+
       if (m_count == m_capacity)
       {
          m_cumulative -= m_cvd[m_head];
@@ -60,9 +69,9 @@ public:
 
       double delta = 0;
       if (direction == MQT_TICK_BUY)
-         delta = (double)volume;
+         delta = volume;
       else if (direction == MQT_TICK_SELL)
-         delta = -(double)volume;
+         delta = -volume;
 
       m_cumulative += delta;
       m_cvd[m_tail] = delta;
@@ -77,9 +86,9 @@ public:
      *  @return true if the tick direction is known. */
    bool AddFromTick(const MqtTick &tick)
    {
-      if (tick.direction == MQT_TICK_UNKNOWN || tick.volume == 0)
+      if (tick.direction == MQT_TICK_UNKNOWN || !tick.HasTrade())
          return false;
-      return Add(tick.last, tick.volume, tick.direction);
+      return AddVolume(tick.last, tick.TradeVolume(), tick.direction);
    }
 
    /** @return Cumulative delta since the last reset. */
@@ -93,7 +102,7 @@ public:
          return 0;
 
       double sum = 0;
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(1, lookback), m_count);
       for (int i = 0; i < n; i++)
       {
          int idx = (m_tail - 1 - i + m_capacity) % m_capacity;
@@ -110,7 +119,7 @@ public:
          return 0;
 
       double sum = 0;
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(1, lookback), m_count);
       for (int i = 0; i < n; i++)
       {
          int idx = (m_tail - 1 - i + m_capacity) % m_capacity;
@@ -137,7 +146,9 @@ public:
       if (m_count < 2)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(2, lookback), m_count);
+      if (n < 2)
+         return 0;
       double sum = 0;
       double sum_sq = 0;
       int valid = 0;
@@ -179,6 +190,8 @@ class CMqtOrderFlowImbalance
 {
 private:
    double m_imbalance[];   /*!< Ring buffer of per-bar imbalance values. */
+   double m_buy[];         /*!< Buy volume for each stored bar. */
+   double m_sell[];        /*!< Sell volume for each stored bar. */
    int    m_capacity;
    int    m_count;
    int    m_head;
@@ -199,6 +212,8 @@ public:
       m_buy_volume = 0;
       m_sell_volume = 0;
       ArrayResize(m_imbalance, m_capacity);
+      ArrayResize(m_buy, m_capacity);
+      ArrayResize(m_sell, m_capacity);
    }
 
    /** Clear all stored data. */
@@ -209,6 +224,9 @@ public:
       m_tail = 0;
       m_buy_volume = 0;
       m_sell_volume = 0;
+      ArrayInitialize(m_imbalance, 0);
+      ArrayInitialize(m_buy, 0);
+      ArrayInitialize(m_sell, 0);
    }
 
    /** @return Current imbalance (buy - sell) / (buy + sell). */
@@ -222,25 +240,33 @@ public:
 
    double BuyVolume() const { return m_buy_volume; }
    double SellVolume() const { return m_sell_volume; }
+   int Count() const { return m_count; }
 
    /** @param volume Additional buy volume to accumulate. */
    void AddBuyVolume(double volume)
    {
-      m_buy_volume += volume;
+      if (volume > 0)
+         m_buy_volume += volume;
    }
 
    /** @param volume Additional sell volume to accumulate. */
    void AddSellVolume(double volume)
    {
-      m_sell_volume += volume;
+      if (volume > 0)
+         m_sell_volume += volume;
    }
 
    /** Append a bar-level imbalance and update cumulative volumes.
      *  @return true */
    bool AddBar(double buy_vol, double sell_vol)
    {
+      if (buy_vol < 0 || sell_vol < 0)
+         return false;
+
       if (m_count == m_capacity)
       {
+         m_buy_volume -= m_buy[m_head];
+         m_sell_volume -= m_sell[m_head];
          m_head = NextIndex(m_head);
          m_count--;
       }
@@ -251,6 +277,8 @@ public:
          imb = (buy_vol - sell_vol) / total;
 
       m_imbalance[m_tail] = imb;
+      m_buy[m_tail] = buy_vol;
+      m_sell[m_tail] = sell_vol;
       m_tail = NextIndex(m_tail);
       m_count++;
 
@@ -267,7 +295,7 @@ public:
       if (m_count == 0)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(1, lookback), m_count);
       double sum = 0;
 
       for (int i = 0; i < n; i++)
@@ -286,7 +314,9 @@ public:
       if (m_count < 2)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(2, lookback), m_count);
+      if (n < 2)
+         return 0;
       double mean = AverageImbalance(n);
       double sum_sq = 0;
 
@@ -304,7 +334,7 @@ public:
      *  @return Maximum absolute imbalance observed over lookback. */
    double ExtremeImbalance(int lookback = 100)
    {
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(1, lookback), m_count);
       double max_imb = 0;
 
       for (int i = 0; i < n; i++)
@@ -360,9 +390,11 @@ public:
      *  @param bucket_volume Volume per bucket. */
    void Init(double bucket_volume)
    {
-      m_bucket_volume = bucket_volume;
+      m_bucket_volume = MathMax(0.0000001, bucket_volume);
       m_current_bucket_buy = 0;
       m_current_bucket_sell = 0;
+      m_buy_volume_bucket = 0;
+      m_sell_volume_bucket = 0;
       m_buckets_filled = 0;
       m_count = 0;
       m_head = 0;
@@ -381,7 +413,7 @@ public:
       {
          double avg_vol = 0;
          for (int i = 0; i < got; i++)
-            avg_vol += MathAbs((double)rates[i].real_volume);
+            avg_vol += (rates[i].real_volume > 0) ? rates[i].real_volume : (double)rates[i].tick_volume;
          avg_vol /= got;
          m_bucket_volume = avg_vol / (double)m_buckets;
       }
@@ -409,7 +441,7 @@ public:
       {
          double total_vol = 0;
          for (int i = 0; i < got; i++)
-            total_vol += (double)sample[i].volume;
+            total_vol += (sample[i].volume_real > 0) ? sample[i].volume_real : (double)sample[i].volume;
          double avg_tick_vol = total_vol / got;
          m_bucket_volume = MathMax(avg_tick_vol * m_buckets * 5, avg_tick_vol * 10);
       }
@@ -420,23 +452,46 @@ public:
 
       m_current_bucket_buy = 0;
       m_current_bucket_sell = 0;
+      m_buy_volume_bucket = 0;
+      m_sell_volume_bucket = 0;
       m_buckets_filled = 0;
+   }
+
+   /** Set the number of volume buckets used to form a VPIN window. */
+   void SetBucketCount(int buckets)
+   {
+      m_buckets = MathMax(2, MathMin(buckets, 1000));
+   }
+
+   int BucketCount() const { return m_buckets; }
+
+   /** Scale the active bucket size by a positive configuration multiplier. */
+   void ScaleBucketVolume(double multiplier)
+   {
+      if (multiplier > 0 && m_bucket_volume > 0)
+         m_bucket_volume *= multiplier;
    }
 
    /** Feed a trade into the volume-bucket logic.
      *  @return true. */
    bool AddTrade(double price, ulong volume, ENUM_MQT_TICK_DIRECTION direction)
    {
-      if (m_bucket_volume <= 0)
+      return AddTradeVolume(price, (double)volume, direction);
+   }
+
+   /** Feed fractional trade volume into the volume-bucket logic. */
+   bool AddTradeVolume(double price, double volume, ENUM_MQT_TICK_DIRECTION direction)
+   {
+      if (m_bucket_volume <= 0 || volume <= 0)
          return false;
 
       if (direction == MQT_TICK_BUY)
-         m_current_bucket_buy += (double)volume;
+         m_current_bucket_buy += volume;
       else if (direction == MQT_TICK_SELL)
-         m_current_bucket_sell += (double)volume;
+         m_current_bucket_sell += volume;
       else
       {
-         double half = (double)volume * 0.5;
+         double half = volume * 0.5;
          m_current_bucket_buy += half;
          m_current_bucket_sell += half;
       }
@@ -505,7 +560,7 @@ public:
       if (m_count == 0)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(1, lookback), m_count);
       double sum = 0;
 
       for (int i = 0; i < n; i++)
@@ -524,7 +579,9 @@ public:
       if (m_count < 2)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(2, lookback), m_count);
+      if (n < 2)
+         return 0;
       double mean = AverageVPIN(n);
       double sum_sq = 0;
 
@@ -616,8 +673,10 @@ public:
      *  @param sell_vol Additional sell volume. */
    void UpdatePressures(double buy_vol, double sell_vol)
    {
-      m_buy_pressure += buy_vol;
-      m_sell_pressure += sell_vol;
+      if (buy_vol > 0)
+         m_buy_pressure += buy_vol;
+      if (sell_vol > 0)
+         m_sell_pressure += sell_vol;
    }
 
    /** @return Signed buy/sell pressure ratio in [-1, 1]. */

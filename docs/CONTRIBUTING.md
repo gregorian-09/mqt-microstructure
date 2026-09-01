@@ -118,10 +118,10 @@ public:
 
 ## Testing
 
-This library does not have a formal test suite (MQL5 lacks a standard testing framework).  
-Instead, verify correctness by:
+This library has a native MetaEditor compilation harness (`test_compile.mq5`)
+but no portable unit-test framework.  Verify correctness by:
 
-1. **Compile** the `examples/test_all_modules.mq5` EA in MetaEditor
+1. **Compile** `test_compile.mq5` in MetaEditor
 2. **Run** on a demo account with a liquid symbol (EURUSD, GBPUSD)
 3. **Check** the Experts log for `MQT:` prefixed error messages
 4. **Compare** VPIN ≈ 0.5 for random flow, Kyle's lambda in range [1e-8, 1e-6] for FX

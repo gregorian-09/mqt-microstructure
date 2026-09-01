@@ -10,7 +10,7 @@ class CMqtTickRule
 {
 private:
    double   m_last_price;
-   ulong    m_last_volume;
+   double   m_last_volume;
 
 public:
    CMqtTickRule()
@@ -21,6 +21,12 @@ public:
 
    /** @return Classified direction (MQT_TICK_UNKNOWN for the first tick). */
    ENUM_MQT_TICK_DIRECTION Classify(double price, ulong volume)
+   {
+      return ClassifyVolume(price, (double)volume);
+   }
+
+   /** Classify using high-precision trade volume. */
+   ENUM_MQT_TICK_DIRECTION ClassifyVolume(double price, double volume)
    {
       if (m_last_price == 0)
       {
@@ -55,6 +61,12 @@ public:
      *  @return Classified direction. */
    ENUM_MQT_TICK_DIRECTION ClassifyReverse(double price, ulong volume)
    {
+      return ClassifyReverseVolume(price, (double)volume);
+   }
+
+   /** Apply the reversed tick rule using high-precision volume. */
+   ENUM_MQT_TICK_DIRECTION ClassifyReverseVolume(double price, double volume)
+   {
       if (m_last_price == 0)
       {
          m_last_price = price;
@@ -87,7 +99,8 @@ public:
    /** @return Classified direction from a MqlTick. */
    ENUM_MQT_TICK_DIRECTION ClassifyTick(const MqlTick &tick)
    {
-      return Classify(tick.last, (ulong)tick.volume);
+      double volume = (tick.volume_real > 0) ? tick.volume_real : (double)tick.volume;
+      return ClassifyVolume(tick.last, volume);
    }
 
    /** Reset internal state. */
@@ -125,6 +138,13 @@ public:
      *  @return MQT_TRADE_BUY, MQT_TRADE_SELL, or MQT_TRADE_NEUTRAL. */
    ENUM_MQT_TRADE_DIRECTION Classify(double price, ulong volume,
                                       double bid, double ask)
+   {
+      return ClassifyVolume(price, (double)volume, bid, ask);
+   }
+
+   /** Classify using high-precision trade volume. */
+   ENUM_MQT_TRADE_DIRECTION ClassifyVolume(double price, double volume,
+                                            double bid, double ask)
    {
       if (bid <= 0 || ask <= 0)
       {
@@ -231,13 +251,14 @@ public:
    /** @return Classified direction from a MqlTick. */
    ENUM_MQT_TRADE_DIRECTION ClassifyMqlTick(const MqlTick &tick)
    {
-      return Classify(tick.last, (ulong)tick.volume, tick.bid, tick.ask);
+      double volume = (tick.volume_real > 0) ? tick.volume_real : (double)tick.volume;
+      return ClassifyVolume(tick.last, volume, tick.bid, tick.ask);
    }
 
    /** @return Classified direction from an MqtTick. */
    ENUM_MQT_TRADE_DIRECTION ClassifyMqtTick(const MqtTick &tick)
    {
-      return Classify(tick.last, tick.volume, tick.bid, tick.ask);
+      return ClassifyVolume(tick.last, tick.TradeVolume(), tick.bid, tick.ask);
    }
 
    /** Reset internal state. */
@@ -378,32 +399,32 @@ public:
    /** @return Detected aggressor side from a MqlTick. */
    ENUM_MQT_TRADE_DIRECTION Detect(const MqlTick &tick)
    {
+      ENUM_MQT_TRADE_DIRECTION direction = MQT_TRADE_NEUTRAL;
       if ((tick.flags & TICK_FLAG_BUY) == TICK_FLAG_BUY)
-         return MQT_TRADE_BUY;
-      if ((tick.flags & TICK_FLAG_SELL) == TICK_FLAG_SELL)
-         return MQT_TRADE_SELL;
-
-      if (tick.last > 0 && tick.ask > 0 && tick.bid > 0)
+         direction = MQT_TRADE_BUY;
+      else if ((tick.flags & TICK_FLAG_SELL) == TICK_FLAG_SELL)
+         direction = MQT_TRADE_SELL;
+      else if (tick.last > 0 && tick.ask > 0 && tick.bid > 0)
       {
          if (tick.last >= tick.ask)
-            return MQT_TRADE_BUY;
-         if (tick.last <= tick.bid)
-            return MQT_TRADE_SELL;
+            direction = MQT_TRADE_BUY;
+         else if (tick.last <= tick.bid)
+            direction = MQT_TRADE_SELL;
       }
 
-      if (m_prev_price > 0)
+      if (direction == MQT_TRADE_NEUTRAL && m_prev_price > 0)
       {
          if (tick.last > m_prev_price)
-            return MQT_TRADE_BUY;
-         if (tick.last < m_prev_price)
-            return MQT_TRADE_SELL;
+            direction = MQT_TRADE_BUY;
+         else if (tick.last < m_prev_price)
+            direction = MQT_TRADE_SELL;
       }
 
       m_prev_price = tick.last;
       m_prev_bid = tick.bid;
       m_prev_ask = tick.ask;
 
-      return MQT_TRADE_NEUTRAL;
+      return direction;
    }
 
    /** @param ticks Array of MqtTick entries.
@@ -484,13 +505,21 @@ public:
    ENUM_MQT_TRADE_DIRECTION Consensus(double price, ulong volume,
                                        double bid, double ask, uint flags = 0)
    {
+      return ConsensusVolume(price, (double)volume, bid, ask, flags);
+   }
+
+   /** Majority-vote consensus using high-precision trade volume. */
+   ENUM_MQT_TRADE_DIRECTION ConsensusVolume(double price, double volume,
+                                             double bid, double ask, uint flags = 0)
+   {
       if ((flags & TICK_FLAG_BUY) == TICK_FLAG_BUY)
          return MQT_TRADE_BUY;
       if ((flags & TICK_FLAG_SELL) == TICK_FLAG_SELL)
          return MQT_TRADE_SELL;
 
-      ENUM_MQT_TRADE_DIRECTION lr = m_lee_ready.Classify(price, volume, bid, ask);
-      ENUM_MQT_TRADE_DIRECTION tr = (ENUM_MQT_TRADE_DIRECTION)m_tick_rule.Classify(price, volume);
+      ENUM_MQT_TRADE_DIRECTION lr = m_lee_ready.ClassifyVolume(price, volume, bid, ask);
+      ENUM_MQT_TRADE_DIRECTION tr =
+         (ENUM_MQT_TRADE_DIRECTION)m_tick_rule.ClassifyVolume(price, volume);
       ENUM_MQT_TRADE_DIRECTION qc = m_quote_class.Classify(price, bid, ask);
 
       int buy_votes = 0;

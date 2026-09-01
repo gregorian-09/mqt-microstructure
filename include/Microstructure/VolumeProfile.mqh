@@ -104,16 +104,16 @@ public:
 
    /** Record a trade into the appropriate bin.
      *  @return true on success. */
-   bool AddTrade(double price, ulong volume)
+   bool AddTrade(double price, ulong volume, double volume_real = 0)
    {
-      if (!m_initialized || volume == 0)
+      if (!m_initialized || price <= 0 || (volume == 0 && volume_real <= 0))
          return false;
 
       int bin = (int)((price - m_min_price) / m_bin_size);
       if (bin < 0) bin = 0;
       if (bin >= m_bins) bin = m_bins - 1;
 
-      double vol = (double)volume;
+      double vol = (volume_real > 0) ? volume_real : (double)volume;
       m_volume_by_bin[bin] += vol;
       m_trade_count_by_bin[bin]++;
       m_vwap_by_bin[bin] += price * vol;
@@ -136,7 +136,7 @@ public:
    bool AddTick(const MqtTick &tick)
    {
       if (tick.HasTrade())
-         return AddTrade(tick.last, tick.volume);
+         return AddTrade(tick.last, tick.volume, tick.volume_real);
       return false;
    }
 
@@ -172,6 +172,8 @@ public:
       if (!m_initialized || m_total_volume <= 0)
          return m_min_price;
 
+      volume_percent = MathMax(0.0, MathMin(1.0, volume_percent));
+
       double target = m_total_volume * volume_percent;
       double cum = m_poc_volume;
       int low_bin = m_poc_bin, high_bin = m_poc_bin;
@@ -206,6 +208,8 @@ public:
    {
       if (!m_initialized || m_total_volume <= 0)
          return m_max_price;
+
+      volume_percent = MathMax(0.0, MathMin(1.0, volume_percent));
 
       double target = m_total_volume * volume_percent;
       double cum = m_poc_volume;

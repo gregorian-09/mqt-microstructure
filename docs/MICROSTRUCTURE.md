@@ -248,7 +248,8 @@ $$
 - `CMqtVPIN::InitAdaptive(symbol, sampleTicks)` — live calibration
 - `CMqtVPIN::InitFromAverageVolume(symbol)` — D1 calibration
 - `CMqtVPIN::AddTrade(price, volume, direction)` — classify and accumulate
-- `CMqtVPIN::CurrentVPIN()` — rolling average of completed buckets
+- `CMqtVPIN::CurrentVPIN()` — most recent completed bucket, or the current
+  partial bucket before the first completion; use `AverageVPIN()` for a rolling average
 
 ### 4.4 Flow Toxicity
 
@@ -824,7 +825,10 @@ Positive skew = more volume at higher prices (bullish tail).
 
 ### 18.1 Concept
 
-Information share measures the proportion of permanent price variance attributable to a given market or order flow source:
+The library exposes a trade-sign, single-price approximation of information
+share.  A full Hasbrouck implementation requires multiple price series and a
+vector error-correction model; this implementation estimates the proportion of
+its signed-return impact that is permanent:
 
 $$
 \text{IS}_{\text{perm}} = \frac{\theta_{\text{perm}}}{\theta_{\text{perm}} + \theta_{\text{temp}}}

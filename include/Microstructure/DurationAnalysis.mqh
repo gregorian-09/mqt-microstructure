@@ -78,7 +78,7 @@ public:
       if (m_count == 0)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(1, lookback), m_count);
       double sum = 0;
 
       for (int i = 0; i < n; i++)
@@ -97,7 +97,7 @@ public:
       if (m_count == 0)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(1, lookback), m_count);
       double temp[];
       ArrayResize(temp, n);
 
@@ -122,7 +122,9 @@ public:
       if (m_count < 2)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(2, lookback), m_count);
+      if (n < 2)
+         return 0;
       double mean = AverageDuration(n);
       double sum_sq = 0;
 
@@ -151,10 +153,10 @@ public:
      *  @return Autocorrelation coefficient at given lag. */
    double DurationAutocorr(int lag = 1, int lookback = 500)
    {
-      if (m_count < lag + 5)
+      if (lag < 1 || m_count < lag + 5)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(lag + 1, lookback), m_count);
       double x[], y[];
       ArrayResize(x, n - lag);
       ArrayResize(y, n - lag);
@@ -275,6 +277,9 @@ public:
      *  @return Expected duration. */
    double Estimate(double duration)
    {
+      if (duration <= 0)
+         return 0;
+
       if (!m_initialized)
       {
          m_last_expected = duration;
@@ -322,10 +327,10 @@ public:
      *  @return Autocorrelation of model residuals. */
    double ResidualAutocorr(int lag = 1, int lookback = 500)
    {
-      if (m_count < lag + 5)
+      if (lag < 1 || m_count < lag + 5)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(lag + 1, lookback), m_count);
       double x[], y[];
       ArrayResize(x, n - lag);
       ArrayResize(y, n - lag);
@@ -469,6 +474,10 @@ public:
    /** Record a trade occurrence. */
    void AddTrade(long time_msc)
    {
+      if (time_msc <= 0)
+         return;
+      if (m_window_start == 0)
+         m_window_start = (datetime)(time_msc / 1000);
       m_trade_count++;
    }
 
@@ -493,6 +502,7 @@ public:
       m_count++;
 
       m_trade_count = 0;
+      m_window_start = 0;
 
       return intensity;
    }
@@ -504,7 +514,7 @@ public:
       if (m_count == 0)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(1, lookback), m_count);
       double sum = 0;
 
       for (int i = 0; i < n; i++)
@@ -523,7 +533,9 @@ public:
       if (m_count < 2)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(2, lookback), m_count);
+      if (n < 2)
+         return 0;
       double mean = AverageIntensity(n);
       double sum_sq = 0;
 
@@ -553,6 +565,7 @@ public:
       m_head = 0;
       m_tail = 0;
       m_trade_count = 0;
+      m_window_start = 0;
    }
 };
 

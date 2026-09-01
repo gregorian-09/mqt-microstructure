@@ -13,7 +13,10 @@ int OnInit()
    cfg.symbol = _Symbol;
    cfg.SetHighFreq(50000);
    cfg.active_modules = MQT_MODULE_ALL;
-   return ms.Init(cfg) ? INIT_SUCCEEDED : INIT_FAILED;
+   if (!ms.Init(cfg))
+      return INIT_FAILED;
+   EventSetTimer(cfg.intensity_interval_sec);
+   return INIT_SUCCEEDED;
 }
 
 void OnTick()
@@ -28,4 +31,6 @@ void OnDeinit(const int reason)
    MqtMicrostructureStats stats;
    ms.ComputeStats(stats);
    Print(stats.ToString());
+   EventKillTimer();
+   ms.Shutdown();
 }

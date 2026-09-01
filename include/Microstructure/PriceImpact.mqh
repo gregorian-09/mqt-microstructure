@@ -111,6 +111,9 @@ public:
      *  @return true if a new lambda was computed this call. */
    bool Add(double mid_price, double signed_volume)
    {
+      if (mid_price <= 0)
+         return false;
+
       if (m_prev_mid > 0)
       {
          double price_change = MathLog(mid_price / m_prev_mid);
@@ -177,9 +180,9 @@ public:
    {
       double signed_vol = 0;
       if (tick.direction == MQT_TICK_BUY)
-         signed_vol = (double)tick.volume;
+         signed_vol = tick.TradeVolume();
       else if (tick.direction == MQT_TICK_SELL)
-         signed_vol = -(double)tick.volume;
+         signed_vol = -tick.TradeVolume();
       else
          return false;
 
@@ -205,7 +208,7 @@ public:
       if (m_count == 0)
          return m_last_output;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(1, lookback), m_count);
       double sum = 0;
 
       for (int i = 0; i < n; i++)
@@ -224,7 +227,9 @@ public:
       if (m_count < 2)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(2, lookback), m_count);
+      if (n < 2)
+         return 0;
       double mean = AverageLambda(n);
       double sum_sq = 0;
 
@@ -242,7 +247,7 @@ public:
      *  @return Estimated market-impact cost = lambda * order_size. */
    double MarketImpactCost(double order_size)
    {
-      return CurrentLambda() * order_size;
+      return (order_size > 0) ? CurrentLambda() * order_size : 0;
    }
 
    int Count() const { return m_count; }
@@ -293,7 +298,7 @@ public:
      *  @return true on success. */
    bool AddBar(double price_prev, double price_curr, double volume, double price_adj = 0)
    {
-      if (price_prev <= 0 || volume <= 0)
+      if (price_prev <= 0 || price_curr <= 0 || volume <= 0)
          return false;
 
       double ret = 0;
@@ -332,7 +337,7 @@ public:
       if (m_count == 0)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(1, lookback), m_count);
       double sum = 0;
 
       for (int i = 0; i < n; i++)
@@ -351,7 +356,7 @@ public:
       if (m_count == 0)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(1, lookback), m_count);
       double temp[];
       ArrayResize(temp, n);
 
@@ -376,7 +381,9 @@ public:
       if (m_count == 0)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(2, lookback), m_count);
+      if (n < 2)
+         return 0;
       double temp[];
       ArrayResize(temp, n);
 
@@ -535,9 +542,14 @@ public:
      *  @return true if at least one impulse response was computed. */
    bool AddFromMidPrices(const double &mid_prices[], const int &trade_signs[], int n)
    {
+      if (n < 2)
+         return false;
+
       int added = 0;
       for (int i = 1; i < n; i++)
       {
+         if (mid_prices[i] <= 0 || mid_prices[i - 1] <= 0)
+            continue;
          double ret = MathLog(mid_prices[i] / mid_prices[i - 1]);
          if (Add(ret, (double)trade_signs[i]))
             added++;
@@ -632,6 +644,8 @@ public:
      *  @param vol    Volatility estimate. */
    void CalibrateFromKyle(CMqtKyleLambda *kyle, double spread, double vol)
    {
+      if (kyle == NULL || spread < 0 || vol < 0)
+         return;
       double lam = kyle.AverageLambda(100);
       m_permanent_impact_coeff = lam * 0.5;
       m_temporary_impact_coeff = spread * 0.25;
@@ -641,12 +655,16 @@ public:
    /** @return Permanent price impact as a fraction of price. */
    double PermanentImpact(double order_size, double total_volume)
    {
+      if (order_size < 0 || total_volume <= 0)
+         return 0;
       return m_permanent_impact_coeff * MathPow(order_size / total_volume, m_alpha);
    }
 
    /** @return Temporary price impact as a fraction of price. */
    double TemporaryImpact(double order_size, double total_volume)
    {
+      if (order_size < 0 || total_volume <= 0)
+         return 0;
       return m_temporary_impact_coeff * MathPow(order_size / total_volume, m_gamma);
    }
 
@@ -664,8 +682,10 @@ public:
       double sigma = m_volatility;
       double t = time_horizon;
 
-      if (eta <= 0 || sigma <= 0 || t <= 0)
-         return 1.0 / t;
+      if (risk_aversion <= 0 || total_volume <= 0 || t <= 0)
+         return 0;
+      if (eta <= 0 || sigma <= 0)
+         return total_volume / t;
 
       double lambda = risk_aversion;
       double numerator = MathSqrt(lambda * sigma * sigma / (2.0 * eta));
@@ -678,6 +698,8 @@ public:
    double EfficientFrontierCost(double order_size, double risk_aversion,
                                  double total_volume, double time_horizon)
    {
+      if (order_size < 0 || risk_aversion < 0 || total_volume <= 0 || time_horizon <= 0)
+         return 0;
       double perm = PermanentImpact(order_size, total_volume);
       double temp = TemporaryImpact(order_size, total_volume);
       double rate = OptimalTradingRate(risk_aversion, total_volume, time_horizon);

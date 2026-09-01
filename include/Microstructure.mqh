@@ -9,7 +9,9 @@
  * @code
  * #include <Microstructure.mqh>
  * CMqtEventCoordinator ms;
- * ms.Init(MqtConfig().SetHighFreq());
+ * MqtConfig cfg;
+ * cfg.SetHighFreq();
+ * ms.Init(cfg);
  * // then call ms.OnTick(), ms.OnBookEvent(), etc.
  * @endcode
  */

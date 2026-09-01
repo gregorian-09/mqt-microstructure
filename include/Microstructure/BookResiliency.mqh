@@ -67,14 +67,14 @@ public:
      *  @return true on success. */
    bool SetBaseline(int lookback = 10)
    {
-      if (m_book == NULL || m_book.Count() < lookback)
+      if (m_book == NULL || lookback < 1 || m_book.Count() < lookback)
       {
          m_error = MQT_ERR_INSUFFICIENT_DATA;
          return false;
       }
 
       double bid_sum = 0, ask_sum = 0;
-      int n = MathMin(lookback, m_book.Count());
+      int n = MathMin(MathMax(1, lookback), m_book.Count());
 
       for (int i = 0; i < n; i++)
       {
@@ -102,6 +102,9 @@ public:
 
       MqtOrderBookSnapshot snap;
       if (!m_book.GetLast(snap))
+         return false;
+
+      if (snap.bid_count <= 0 || snap.ask_count <= 0)
          return false;
 
       m_depth_before_trade = snap.bid_depth_total + snap.ask_depth_total;
@@ -175,7 +178,7 @@ public:
    double AverageResiliency(int lookback = 20)
    {
       if (m_count == 0) return 0;
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(1, lookback), m_count);
       double sum = 0;
       for (int i = 0; i < n; i++)
       {
@@ -190,7 +193,7 @@ public:
    double AverageRecoveryTime(int lookback = 20)
    {
       if (m_count == 0) return 0;
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(1, lookback), m_count);
       double sum = 0;
       for (int i = 0; i < n; i++)
       {

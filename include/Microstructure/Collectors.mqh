@@ -16,7 +16,38 @@ private:
    int      m_tail;           /*!< Index of the next insertion slot. */
    string   m_symbol;         /*!< Symbol being collected. */
    ulong    m_last_volume;    /*!< Volume of the last tick (used for classification). */
+   double   m_last_volume_real; /*!< High-precision volume of the last tick. */
    double   m_last_price;     /*!< Price of the last tick (used for classification). */
+   bool     m_use_flags;      /*!< Prefer exchange-provided buy/sell flags. */
+   bool     m_adaptive;       /*!< Grow instead of evicting when full. */
+
+   bool PrepareInsert()
+   {
+      if (m_count < m_capacity)
+         return true;
+
+      if (m_adaptive && m_capacity < 100000000)
+      {
+         int new_capacity = m_capacity * 2;
+         MqtTick expanded[];
+         if (ArrayResize(expanded, new_capacity) < new_capacity)
+            return false;
+         for (int i = 0; i < m_count; i++)
+            expanded[i] = m_ticks[(m_head + i) % m_capacity];
+         if (ArrayResize(m_ticks, new_capacity) < new_capacity)
+            return false;
+         for (int i = 0; i < m_count; i++)
+            m_ticks[i] = expanded[i];
+         m_capacity = new_capacity;
+         m_head = 0;
+         m_tail = m_count;
+         return true;
+      }
+
+      m_head = NextIndex(m_head);
+      m_count--;
+      return true;
+   }
 
    int NextIndex(int idx) const
    {
@@ -25,12 +56,12 @@ private:
 
    void ClassifyTick(MqtTick &tick)
    {
-      if ((tick.flags & TICK_FLAG_BUY) == TICK_FLAG_BUY)
+      if (m_use_flags && (tick.flags & TICK_FLAG_BUY) == TICK_FLAG_BUY)
       {
          tick.direction = MQT_TICK_BUY;
          return;
       }
-      if ((tick.flags & TICK_FLAG_SELL) == TICK_FLAG_SELL)
+      if (m_use_flags && (tick.flags & TICK_FLAG_SELL) == TICK_FLAG_SELL)
       {
          tick.direction = MQT_TICK_SELL;
          return;
@@ -42,7 +73,7 @@ private:
          tick.direction = MQT_TICK_SELL;
       else if (tick.last == m_last_price)
       {
-         if (tick.volume > m_last_volume)
+         if (tick.TradeVolume() > ((m_last_volume_real > 0) ? m_last_volume_real : (double)m_last_volume))
          {
             if (tick.last > tick.MidPrice())
                tick.direction = MQT_TICK_BUY;
@@ -66,7 +97,10 @@ public:
       m_tail = 0;
       m_symbol = "";
       m_last_volume = 0;
+      m_last_volume_real = 0;
       m_last_price = 0;
+      m_use_flags = true;
+      m_adaptive = false;
       ArrayResize(m_ticks, m_capacity);
    }
 
@@ -79,7 +113,10 @@ public:
       m_tail = 0;
       m_symbol = "";
       m_last_volume = 0;
+      m_last_volume_real = 0;
       m_last_price = 0;
+      m_use_flags = true;
+      m_adaptive = false;
       ArrayResize(m_ticks, m_capacity);
    }
 
@@ -95,6 +132,7 @@ public:
       m_head = 0;
       m_tail = 0;
       m_last_volume = 0;
+      m_last_volume_real = 0;
       m_last_price = 0;
       return true;
    }
@@ -106,11 +144,8 @@ public:
      *  @return true */
    bool Add(const MqlTick &src, MqtTick &out)
    {
-      if (m_count == m_capacity)
-      {
-         m_head = NextIndex(m_head);
-         m_count--;
-      }
+      if (!PrepareInsert())
+         return false;
 
       out.time_msc = src.time_msc;
       out.bid = src.bid;
@@ -120,33 +155,12 @@ public:
       out.volume_real = src.volume_real;
       out.flags = src.flags;
 
-      if ((out.flags & TICK_FLAG_BUY) == TICK_FLAG_BUY)
-         out.direction = MQT_TICK_BUY;
-      else if ((out.flags & TICK_FLAG_SELL) == TICK_FLAG_SELL)
-         out.direction = MQT_TICK_SELL;
-      else if (out.last > m_last_price)
-         out.direction = MQT_TICK_BUY;
-      else if (out.last < m_last_price)
-         out.direction = MQT_TICK_SELL;
-      else if (out.last == m_last_price)
-      {
-         if (out.volume > m_last_volume)
-         {
-            double mid = out.MidPrice();
-            if (out.last > mid)
-               out.direction = MQT_TICK_BUY;
-            else if (out.last < mid)
-               out.direction = MQT_TICK_SELL;
-            else
-               out.direction = MQT_TICK_UNKNOWN;
-         }
-         else
-            out.direction = MQT_TICK_UNKNOWN;
-      }
+      ClassifyTick(out);
 
       m_ticks[m_tail] = out;
       m_last_price = out.last;
       m_last_volume = out.volume;
+      m_last_volume_real = out.volume_real;
       m_tail = NextIndex(m_tail);
       m_count++;
 
@@ -158,16 +172,14 @@ public:
      *  @return true */
    bool AddSimple(const MqlTick &src)
    {
-      if (m_count == m_capacity)
-      {
-         m_head = NextIndex(m_head);
-         m_count--;
-      }
+      if (!PrepareInsert())
+         return false;
 
       m_ticks[m_tail].FromMqlTick(src);
       ClassifyTick(m_ticks[m_tail]);
       m_last_price = m_ticks[m_tail].last;
       m_last_volume = m_ticks[m_tail].volume;
+      m_last_volume_real = m_ticks[m_tail].volume_real;
       m_tail = NextIndex(m_tail);
       m_count++;
       return true;
@@ -180,11 +192,11 @@ public:
      *  @return true */
    bool AddFromLastPrice(double price, ulong volume, long time_msc = 0)
    {
-      if (m_count == m_capacity)
-      {
-         m_head = NextIndex(m_head);
-         m_count--;
-      }
+      if (price <= 0 || volume == 0)
+         return false;
+
+      if (!PrepareInsert())
+         return false;
 
       if (time_msc == 0)
          time_msc = TimeCurrent() * 1000;
@@ -193,6 +205,7 @@ public:
       m_ticks[m_tail].last = price;
       m_ticks[m_tail].volume = volume;
       m_ticks[m_tail].volume_real = (double)volume;
+      m_ticks[m_tail].flags = 0;
       m_ticks[m_tail].bid = SymbolInfoDouble(m_symbol, SYMBOL_BID);
       m_ticks[m_tail].ask = SymbolInfoDouble(m_symbol, SYMBOL_ASK);
 
@@ -200,6 +213,7 @@ public:
 
       m_last_price = m_ticks[m_tail].last;
       m_last_volume = m_ticks[m_tail].volume;
+      m_last_volume_real = m_ticks[m_tail].volume_real;
       m_tail = NextIndex(m_tail);
       m_count++;
 
@@ -215,7 +229,9 @@ public:
       int added = 0;
       for (int i = 0; i < count; i++)
       {
-         if (rates[i].real_volume > 0)
+         double rate_volume = (rates[i].real_volume > 0) ?
+            (double)rates[i].real_volume : (double)rates[i].tick_volume;
+         if (rate_volume > 0)
          {
             MqlTick tick;
             tick.time = rates[i].time;
@@ -223,10 +239,10 @@ public:
             tick.bid = rates[i].close;
             tick.ask = rates[i].close;
             tick.last = rates[i].close;
-            tick.volume = (ulong)rates[i].real_volume;
-            tick.volume_real = (double)rates[i].real_volume;
-            AddSimple(tick);
-            added++;
+            tick.volume = (ulong)MathFloor(rate_volume);
+            tick.volume_real = rate_volume;
+            if (AddSimple(tick))
+               added++;
          }
       }
       return added;
@@ -241,14 +257,19 @@ public:
       MqlTick raw_ticks[];
       int got = CopyTicksRange(m_symbol, raw_ticks, COPY_TICKS_ALL,
                                 (ulong)from_msc, (ulong)to_msc);
+      int loaded = 0;
       if (got > 0)
       {
          int limit = MathMin(got, m_capacity);
          int start = MathMax(0, got - limit);
          for (int i = start; i < got; i++)
-            AddSimple(raw_ticks[i]);
+         {
+            if (!AddSimple(raw_ticks[i]))
+               break;
+            loaded++;
+         }
       }
-      return got;
+      return loaded;
    }
 
    /** @return Number of ticks currently stored. */
@@ -296,11 +317,17 @@ public:
       m_head = 0;
       m_tail = 0;
       m_last_volume = 0;
+      m_last_volume_real = 0;
       m_last_price = 0;
    }
 
    string Symbol() const { return m_symbol; }
    int Capacity() const { return m_capacity; }
+   void SetUseFlagsClassification(bool use_flags) { m_use_flags = use_flags; }
+   bool UseFlagsClassification() const { return m_use_flags; }
+   void SetAdaptive(bool adaptive) { m_adaptive = adaptive; }
+   bool IsAdaptive() const { return m_adaptive; }
+   bool IsFull() const { return m_count >= m_capacity; }
 };
 
 /** Circular buffer of MqtQuote entries (best bid/ask snapshots). */
@@ -313,6 +340,35 @@ private:
    int       m_head;          /*!< Index of the oldest quote. */
    int       m_tail;          /*!< Index of the next insertion slot. */
    string    m_symbol;        /*!< Symbol being collected. */
+   bool      m_adaptive;      /*!< Grow instead of evicting when full. */
+
+   bool PrepareInsert()
+   {
+      if (m_count < m_capacity)
+         return true;
+
+      if (m_adaptive && m_capacity < 100000000)
+      {
+         int new_capacity = m_capacity * 2;
+         MqtQuote expanded[];
+         if (ArrayResize(expanded, new_capacity) < new_capacity)
+            return false;
+         for (int i = 0; i < m_count; i++)
+            expanded[i] = m_quotes[(m_head + i) % m_capacity];
+         if (ArrayResize(m_quotes, new_capacity) < new_capacity)
+            return false;
+         for (int i = 0; i < m_count; i++)
+            m_quotes[i] = expanded[i];
+         m_capacity = new_capacity;
+         m_head = 0;
+         m_tail = m_count;
+         return true;
+      }
+
+      m_head = NextIndex(m_head);
+      m_count--;
+      return true;
+   }
 
    int NextIndex(int idx) const
    {
@@ -328,6 +384,7 @@ public:
       m_head = 0;
       m_tail = 0;
       m_symbol = "";
+      m_adaptive = false;
       ArrayResize(m_quotes, m_capacity);
    }
 
@@ -339,6 +396,7 @@ public:
       m_head = 0;
       m_tail = 0;
       m_symbol = "";
+      m_adaptive = false;
       ArrayResize(m_quotes, m_capacity);
    }
 
@@ -366,11 +424,11 @@ public:
    bool Add(double bid, double ask, ulong bid_vol = 0, ulong ask_vol = 0,
             double bid_depth = 0, double ask_depth = 0, long time_msc = 0)
    {
-      if (m_count == m_capacity)
-      {
-         m_head = NextIndex(m_head);
-         m_count--;
-      }
+      if (bid <= 0 || ask <= bid || bid_depth < 0 || ask_depth < 0)
+         return false;
+
+      if (!PrepareInsert())
+         return false;
 
       if (time_msc == 0)
          time_msc = TimeCurrent() * 1000;
@@ -433,6 +491,10 @@ public:
    }
 
    string Symbol() const { return m_symbol; }
+   int Capacity() const { return m_capacity; }
+   void SetAdaptive(bool adaptive) { m_adaptive = adaptive; }
+   bool IsAdaptive() const { return m_adaptive; }
+   bool IsFull() const { return m_count >= m_capacity; }
 };
 
 /** Circular buffer of full order-book snapshots using MarketBookGet. */
@@ -446,6 +508,35 @@ private:
    int   m_tail;                       /*!< Index of the next insertion slot. */
    string m_symbol;                    /*!< Symbol being collected. */
    bool   m_book_open;                 /*!< true if MarketBookAdd has been called. */
+   bool  m_adaptive;                   /*!< Grow instead of evicting when full. */
+
+   bool PrepareInsert()
+   {
+      if (m_count < m_capacity)
+         return true;
+
+      if (m_adaptive && m_capacity < 100000000)
+      {
+         int new_capacity = m_capacity * 2;
+         MqtOrderBookSnapshot expanded[];
+         if (ArrayResize(expanded, new_capacity) < new_capacity)
+            return false;
+         for (int i = 0; i < m_count; i++)
+            expanded[i] = m_snapshots[(m_head + i) % m_capacity];
+         if (ArrayResize(m_snapshots, new_capacity) < new_capacity)
+            return false;
+         for (int i = 0; i < m_count; i++)
+            m_snapshots[i] = expanded[i];
+         m_capacity = new_capacity;
+         m_head = 0;
+         m_tail = m_count;
+         return true;
+      }
+
+      m_head = NextIndex(m_head);
+      m_count--;
+      return true;
+   }
 
    int NextIndex(int idx) const
    {
@@ -462,6 +553,7 @@ public:
       m_tail = 0;
       m_symbol = "";
       m_book_open = false;
+      m_adaptive = false;
       ArrayResize(m_snapshots, m_capacity);
    }
 
@@ -474,6 +566,7 @@ public:
       m_tail = 0;
       m_symbol = "";
       m_book_open = false;
+      m_adaptive = false;
       ArrayResize(m_snapshots, m_capacity);
    }
 
@@ -491,14 +584,16 @@ public:
      *  @return true if MarketBookAdd succeeded. */
    bool Init(string symbol)
    {
+      string previous_symbol = m_symbol;
+      bool was_open = m_book_open;
       m_symbol = symbol;
       m_count = 0;
       m_head = 0;
       m_tail = 0;
 
-      if (m_book_open)
+      if (was_open)
       {
-         MarketBookRelease(m_symbol);
+         MarketBookRelease(previous_symbol);
          m_book_open = false;
       }
 
@@ -520,11 +615,8 @@ public:
       if (!MarketBookGet(m_symbol, book))
          return false;
 
-      if (m_count == m_capacity)
-      {
-         m_head = NextIndex(m_head);
-         m_count--;
-      }
+      if (!PrepareInsert())
+         return false;
 
       m_snapshots[m_tail].time_msc = TimeCurrent() * 1000;
       m_snapshots[m_tail].bid_count = 0;
@@ -539,6 +631,10 @@ public:
 
       for (int i = 0; i < total; i++)
       {
+         bool has_volume = book[i].volume_real > 0 || book[i].volume > 0;
+         if (!has_volume || book[i].price <= 0)
+            continue;
+
          if (book[i].type == BOOK_TYPE_SELL || book[i].type == BOOK_TYPE_SELL_MARKET)
          {
             if (ask_count < MQT_MAX_BOOK_DEPTH)
@@ -547,7 +643,8 @@ public:
                tmp_asks[ask_count].volume = book[i].volume;
                tmp_asks[ask_count].volume_real = book[i].volume_real;
                ask_count++;
-               m_snapshots[m_tail].ask_depth_total += (double)book[i].volume;
+               m_snapshots[m_tail].ask_depth_total +=
+                  (book[i].volume_real > 0) ? book[i].volume_real : (double)book[i].volume;
             }
          }
          else if (book[i].type == BOOK_TYPE_BUY || book[i].type == BOOK_TYPE_BUY_MARKET)
@@ -558,7 +655,8 @@ public:
                tmp_bids[bid_count].volume = book[i].volume;
                tmp_bids[bid_count].volume_real = book[i].volume_real;
                bid_count++;
-               m_snapshots[m_tail].bid_depth_total += (double)book[i].volume;
+               m_snapshots[m_tail].bid_depth_total +=
+                  (book[i].volume_real > 0) ? book[i].volume_real : (double)book[i].volume;
             }
          }
       }
@@ -641,6 +739,10 @@ public:
 
    string Symbol() const { return m_symbol; }
    bool IsBookOpen() const { return m_book_open; }
+   int Capacity() const { return m_capacity; }
+   void SetAdaptive(bool adaptive) { m_adaptive = adaptive; }
+   bool IsAdaptive() const { return m_adaptive; }
+   bool IsFull() const { return m_count >= m_capacity; }
 };
 
 /** Circular buffer of MqtTrade entries with aggressor-side classification. */
@@ -654,6 +756,35 @@ private:
    int      m_tail;         /*!< Index of the next insertion slot. */
    string   m_symbol;       /*!< Symbol being collected. */
    double   m_last_price;   /*!< Price of the last trade (used for classification). */
+   bool     m_adaptive;     /*!< Grow instead of evicting when full. */
+
+   bool PrepareInsert()
+   {
+      if (m_count < m_capacity)
+         return true;
+
+      if (m_adaptive && m_capacity < 100000000)
+      {
+         int new_capacity = m_capacity * 2;
+         MqtTrade expanded[];
+         if (ArrayResize(expanded, new_capacity) < new_capacity)
+            return false;
+         for (int i = 0; i < m_count; i++)
+            expanded[i] = m_trades[(m_head + i) % m_capacity];
+         if (ArrayResize(m_trades, new_capacity) < new_capacity)
+            return false;
+         for (int i = 0; i < m_count; i++)
+            m_trades[i] = expanded[i];
+         m_capacity = new_capacity;
+         m_head = 0;
+         m_tail = m_count;
+         return true;
+      }
+
+      m_head = NextIndex(m_head);
+      m_count--;
+      return true;
+   }
 
    int NextIndex(int idx) const
    {
@@ -691,6 +822,7 @@ public:
       m_tail = 0;
       m_symbol = "";
       m_last_price = 0;
+      m_adaptive = false;
       ArrayResize(m_trades, m_capacity);
    }
 
@@ -703,6 +835,7 @@ public:
       m_tail = 0;
       m_symbol = "";
       m_last_price = 0;
+      m_adaptive = false;
       ArrayResize(m_trades, m_capacity);
    }
 
@@ -725,13 +858,14 @@ public:
      *  @param flags    Tick flags (TICK_FLAG_BUY / TICK_FLAG_SELL).
      *  @param time_msc Timestamp in milliseconds (0 = current time).
      *  @return true */
-   bool AddTrade(double price, ulong volume, uint flags = 0, long time_msc = 0)
+   bool AddTrade(double price, ulong volume, uint flags = 0, long time_msc = 0,
+                 double volume_real = 0)
    {
-      if (m_count == m_capacity)
-      {
-         m_head = NextIndex(m_head);
-         m_count--;
-      }
+      if (price <= 0 || (volume == 0 && volume_real <= 0))
+         return false;
+
+      if (!PrepareInsert())
+         return false;
 
       if (time_msc == 0)
          time_msc = TimeCurrent() * 1000;
@@ -742,6 +876,7 @@ public:
       m_trades[m_tail].time_msc = time_msc;
       m_trades[m_tail].price = price;
       m_trades[m_tail].volume = volume;
+      m_trades[m_tail].volume_real = (volume_real > 0) ? volume_real : (double)volume;
       m_trades[m_tail].aggressor = ClassifyAggressor(price, flags, bid, ask);
       m_trades[m_tail].is_aggressive = (m_trades[m_tail].aggressor != MQT_TRADE_NEUTRAL);
 
@@ -758,6 +893,8 @@ public:
      *  @return true if the tick contains valid trade data. */
    bool AddFromTick(const MqlTick &tick)
    {
+      if (tick.last > 0 && tick.volume_real > 0)
+         return AddTrade(tick.last, tick.volume, tick.flags, tick.time_msc, tick.volume_real);
       if (tick.last > 0 && tick.volume > 0)
          return AddTrade(tick.last, tick.volume, tick.flags, tick.time_msc);
       return false;
@@ -799,6 +936,10 @@ public:
    }
 
    string Symbol() const { return m_symbol; }
+   int Capacity() const { return m_capacity; }
+   void SetAdaptive(bool adaptive) { m_adaptive = adaptive; }
+   bool IsAdaptive() const { return m_adaptive; }
+   bool IsFull() const { return m_count >= m_capacity; }
 };
 
 #endif

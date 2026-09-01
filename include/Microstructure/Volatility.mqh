@@ -142,7 +142,7 @@ public:
 
       for (int i = 0; i < n; i++)
       {
-         if (high[i] > 0 && low[i] > 0)
+         if (high[i] > 0 && low[i] > 0 && high[i] >= low[i])
          {
             double hl_ratio = MathLog(high[i] / low[i]);
             sum += hl_ratio * hl_ratio;
@@ -180,7 +180,8 @@ public:
 
       for (int i = 0; i < n; i++)
       {
-         if (open[i] > 0 && high[i] > 0 && low[i] > 0 && close[i] > 0)
+         if (open[i] > 0 && high[i] > 0 && low[i] > 0 && close[i] > 0 &&
+             high[i] >= low[i])
          {
             double log_hl = MathLog(high[i] / low[i]);
             double log_co = MathLog(close[i] / open[i]);
@@ -194,7 +195,10 @@ public:
       if (valid < 2)
          return 0;
 
-      double rv = MathSqrt(sum / valid);
+      double variance = sum / valid;
+      if (variance <= 0)
+         return 0;
+      double rv = MathSqrt(variance);
 
       if (m_count == m_capacity)
       {
@@ -220,9 +224,13 @@ public:
       double sum_overnight = 0;
       double sum_open_close = 0;
       double sum_rogers_satchell = 0;
+      int valid = 0;
 
       for (int i = 1; i < n; i++)
       {
+         if (open[i] <= 0 || close[i] <= 0 || close[i - 1] <= 0 || open[i - 1] <= 0 ||
+             high[i] <= 0 || low[i] <= 0 || high[i] < low[i])
+            continue;
          double overnight_ret = MathLog(open[i] / close[i - 1]);
          sum_overnight += overnight_ret * overnight_ret;
 
@@ -232,14 +240,21 @@ public:
          double log_hl = MathLog(high[i] / low[i]);
          double log_co = MathLog(close[i] / open[i]);
          sum_rogers_satchell += log_hl * (log_hl - log_co);
+         valid++;
       }
 
-      double k = 0.34 / (1.0 + (double)(n + 1) / (double)(n - 1));
-      double sigma_overnight = sum_overnight / (n - 1);
-      double sigma_open_close = sum_open_close / (n - 1);
-      double sigma_rs = sum_rogers_satchell / (n - 1);
+      if (valid < 2)
+         return 0;
 
-      double rv = MathSqrt(sigma_overnight + k * sigma_open_close + (1.0 - k) * sigma_rs);
+      double k = 0.34 / (1.0 + (double)(valid + 1) / (double)(valid - 1));
+      double sigma_overnight = sum_overnight / valid;
+      double sigma_open_close = sum_open_close / valid;
+      double sigma_rs = sum_rogers_satchell / valid;
+
+      double variance = sigma_overnight + k * sigma_open_close + (1.0 - k) * sigma_rs;
+      if (variance <= 0)
+         return 0;
+      double rv = MathSqrt(variance);
 
       if (m_count == m_capacity)
       {
@@ -257,7 +272,7 @@ public:
    /** @return Subsampled RV averaged across offset grids (noise-robust). */
    double ComputeSubsampled(const double &prices[], int n, int subsample_step = 5)
    {
-      if (n < subsample_step + 2)
+      if (subsample_step < 1 || n < subsample_step + 2)
          return 0;
 
       int samples = 0;
@@ -319,7 +334,7 @@ public:
       if (m_count == 0)
          return 0;
 
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(1, lookback), m_count);
       double sum = 0;
 
       for (int i = 0; i < n; i++)
@@ -402,6 +417,7 @@ public:
       }
 
       m_noise_variance[m_tail] = noise_var;
+      m_signal_variance[m_tail] = MathMax(0.0, rv_1 - noise_var);
       m_tail = NextIndex(m_tail);
       m_count++;
 
@@ -417,6 +433,7 @@ public:
 
       double returns[];
       ArrayResize(returns, n);
+      returns[0] = 0;
 
       for (int i = 1; i < n; i++)
       {
@@ -473,25 +490,24 @@ public:
       if (m_count == 0)
          return 0;
 
-      double noise = CurrentNoiseVariance();
-      if (noise <= 0)
-         return 999.0;
-
-      double total = 0;
+      double noise = 0;
+      double signal = 0;
       int lookback = MathMin(50, m_count);
 
       for (int i = 0; i < lookback; i++)
       {
          int idx = (m_tail - 1 - i + m_capacity) % m_capacity;
-         total += m_noise_variance[idx];
+         noise += m_noise_variance[idx];
+         signal += m_signal_variance[idx];
       }
 
-      double avg_noise = total / lookback;
+      double avg_noise = noise / lookback;
+      double avg_signal = signal / lookback;
 
       if (avg_noise <= 0)
          return 999.0;
 
-      return 1.0 / avg_noise;
+      return avg_signal / avg_noise;
    }
 
    /** @param lookback Number of estimates.
@@ -503,7 +519,7 @@ public:
 
       double noise_sum = 0;
       double sig_sum = 0;
-      int n = MathMin(lookback, m_count);
+      int n = MathMin(MathMax(1, lookback), m_count);
       int valid = 0;
 
       for (int i = 0; i < n; i++)
@@ -528,6 +544,8 @@ public:
       m_count = 0;
       m_head = 0;
       m_tail = 0;
+      ArrayInitialize(m_noise_variance, 0);
+      ArrayInitialize(m_signal_variance, 0);
    }
 };
 
@@ -553,6 +571,9 @@ public:
      *  @return Number of lags computed. */
    int Compute(const double &prices[], int n)
    {
+      m_count = 0;
+      ArrayInitialize(m_sig_vals, 0);
+      ArrayInitialize(m_sig_lags, 0);
       if (n < 10)
          return 0;
 
@@ -565,6 +586,8 @@ public:
 
          for (int i = lag; i < n; i++)
          {
+            if (prices[i] <= 0 || prices[i - lag] <= 0)
+               continue;
             double ret = MathLog(prices[i] / prices[i - lag]);
             sum_sq += ret * ret;
             k++;
@@ -630,15 +653,21 @@ public:
       for (int i = 2; i < m_count; i++)
       {
          double diff = MathAbs(m_sig_vals[i] - m_sig_vals[i - 1]);
-         double ratio = diff / prev_diff;
+         double ratio = (prev_diff > 0) ? diff / prev_diff : 0;
 
-         if (ratio < 0.1 && prev_diff > 0)
+         if (prev_diff > 0 && ratio < 0.1)
             return m_sig_lags[i];
 
          prev_diff = diff;
       }
 
       return m_sig_lags[m_count - 1];
+   }
+
+   /** Limit the number of signature lags computed. */
+   void SetMaxLag(int max_lag)
+   {
+      m_max_lag = MathMax(1, MathMin(max_lag, MQT_SIGNATURE_LAGS));
    }
 
    /** Clear all data. */
