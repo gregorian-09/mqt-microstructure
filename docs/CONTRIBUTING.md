@@ -619,6 +619,68 @@ explain why a caller uses the declaration, what it guarantees, what can fail,
 and what cleanup or ordering is required. Do not add comments that only repeat
 the method name.
 
+## Packaging and release artifacts
+
+MQT is distributed as source headers. Keep the repository’s development layout
+and the installed layout deliberately separate:
+
+~~~text
+repository/include/Microstructure.mqh
+repository/include/Microstructure/*.mqh
+                    |
+                    v
+MQL5/Include/Microstructure.mqh
+MQL5/Include/Microstructure/*.mqh
+~~~
+
+The quoted includes inside the library depend on this relative tree. Do not
+flatten the `Microstructure` subdirectory, rename the public entry point, or
+package the repository’s lowercase `include` directory as a literal folder
+under `MQL5/Include`.
+
+Build a release archive from the repository root with the package script:
+
+~~~powershell
+pwsh -NoProfile -File .\tools\package_mql5.ps1 `
+  -Version 1.2.3 `
+  -OutputDirectory .\dist
+~~~
+
+The version may also be passed with a leading `v`. The script validates the
+include tree, copies every `.mqh` header into `MQL5/Include`, creates a
+versioned ZIP, and writes a SHA-256 checksum beside it. The archive contains:
+
+~~~text
+MQL5/Include/Microstructure.mqh
+MQL5/Include/Microstructure/*.mqh
+install_mql5.ps1
+README.md
+docs/*.md
+~~~
+
+It must not contain `.mq5` test harnesses, `.ex5` binaries, terminal logs,
+repository metadata, or a second `include` directory. The package script does
+not compile MQL5; run the native MetaEditor gate before publishing a release.
+
+The included installer is intentionally conservative. It accepts an explicit
+terminal data folder, or auto-selects the only MetaTrader data folder it can
+find. It copies only `.mqh` files and never removes unrelated terminal files:
+
+~~~powershell
+.\install_mql5.ps1 `
+  -TerminalDataPath "C:\Users\<user>\AppData\Roaming\MetaQuotes\Terminal\<terminal-id>"
+~~~
+
+When several terminal instances exist, require an explicit path obtained from
+MetaTrader’s **File → Open Data Folder** command. A release should be usable
+without the installer as well: extracting only its `MQL5` directory into the
+same data folder must produce the exact installed paths shown above.
+
+For a tagged release, use a clean worktree, run the compile and focused
+behavior checks, build the archive, inspect its file list, and verify the
+checksum file. Keep `dist/` untracked. The release name and archive version
+must match, and the archive must be rebuilt whenever an include header changes.
+
 ## Verification workflow
 
 ### Fast repository checks

@@ -58,6 +58,44 @@ selected analyzers and the collectors they require, wires non-owning module
 relationships, and routes platform callbacks. The individual analyzers remain
 usable without the coordinator for focused research or tests.
 
+## Installation
+
+MQT is a header-only library, so users install source headers rather than a
+compiled `.ex5` file. Download the versioned release archive and run its
+included `install_mql5.ps1` script. The installer copies only MQT `.mqh` files
+into the selected terminal data folder and does not delete unrelated files.
+
+```powershell
+.\install_mql5.ps1 -TerminalDataPath "C:\Users\<user>\AppData\Roaming\MetaQuotes\Terminal\<terminal-id>"
+```
+
+When `-TerminalDataPath` is omitted, the installer automatically uses the only
+MetaTrader data folder it can find. If several terminals are installed, open
+the target terminal and choose **File → Open Data Folder**, then pass that
+folder explicitly. This prevents an update from being installed into the
+wrong terminal instance.
+
+The archive also contains an `MQL5` directory, so manual installation is
+available when PowerShell is not convenient: open the target terminal’s data
+folder and extract that directory into it. The resulting paths must be:
+
+```text
+<terminal data folder>\MQL5\Include\Microstructure.mqh
+<terminal data folder>\MQL5\Include\Microstructure\*.mqh
+```
+
+After installation, include the public entry point from an EA, script, or
+library:
+
+```mql5
+#include <Microstructure.mqh>
+```
+
+Compile the consuming MQL5 program in MetaEditor. MQT does not require a
+separate runtime library or DLL; the headers become part of the consuming
+program at compile time. Refresh or reopen MetaEditor if an already-open
+editor does not immediately show the new files.
+
 ## Quick start
 
 The following is a complete minimal Expert Advisor skeleton. It uses all module

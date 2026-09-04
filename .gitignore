@@ -2,6 +2,9 @@
 *.ex5
 *.ex4
 
+# Release package output
+dist/
+
 # MetaTrader logs
 logs/
 *.log
