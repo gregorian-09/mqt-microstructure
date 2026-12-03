@@ -242,15 +242,18 @@ struct MqtOrderBookSnapshot
 
    /**
    * Microprice: volume-weighted mid using depth at best levels.
-   * @return (best_bid * ask_depth + best_ask * bid_depth) / (bid_depth + ask_depth)
+   * @return (best_bid * best_ask_size + best_ask * best_bid_size) / total_size
    */
    double Microprice() const
    {
-      double total = bid_depth_total + ask_depth_total;
-      if (total > 0 && bid_count > 0 && ask_count > 0)
+      if (bid_count > 0 && ask_count > 0)
       {
-         return (bids[0].price * ask_depth_total +
-                 asks[0].price * bid_depth_total) / total;
+         double bid_volume = bids[0].EffectiveVolume();
+         double ask_volume = asks[0].EffectiveVolume();
+         double total = bid_volume + ask_volume;
+         if (total > 0)
+            return (bids[0].price * ask_volume +
+                    asks[0].price * bid_volume) / total;
       }
       return 0;
    }

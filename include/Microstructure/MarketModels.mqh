@@ -352,6 +352,7 @@ class CMqtLiquiditySurface
 {
 private:
    double   m_surface[10][10]; /*!< Liquidity values by [time_bucket][volume_bucket]. */
+   long     m_observation_count[10][10]; /*!< Number of samples contributing to each cell. */
    int      m_time_buckets;
    int      m_volume_buckets;
    bool     m_initialized;
@@ -363,6 +364,9 @@ public:
       m_volume_buckets = 10;
       m_initialized = false;
       ArrayInitialize(m_surface, 0);
+      for (int i = 0; i < 10; i++)
+         for (int j = 0; j < 10; j++)
+            m_observation_count[i][j] = 0;
    }
 
    /** @param time_buckets Number of intraday time divisions (2-10).
@@ -372,6 +376,9 @@ public:
       m_time_buckets = MathMax(2, MathMin(time_buckets, 10));
       m_volume_buckets = MathMax(2, MathMin(vol_buckets, 10));
       ArrayInitialize(m_surface, 0);
+      for (int i = 0; i < 10; i++)
+         for (int j = 0; j < 10; j++)
+            m_observation_count[i][j] = 0;
       m_initialized = true;
    }
 
@@ -396,7 +403,10 @@ public:
       int v_idx = (int)((log_vol / max_log_vol) * m_volume_buckets);
       v_idx = MathMax(0, MathMin(v_idx, m_volume_buckets - 1));
 
-      m_surface[t_idx][v_idx] = (m_surface[t_idx][v_idx] + liquidity_metric) * 0.5;
+      long count = m_observation_count[t_idx][v_idx];
+      m_surface[t_idx][v_idx] += (liquidity_metric - m_surface[t_idx][v_idx]) /
+         (double)(count + 1);
+      m_observation_count[t_idx][v_idx] = count + 1;
 
       return true;
    }

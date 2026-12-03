@@ -69,6 +69,9 @@ public:
       m_total_volume = 0;
       m_total_trades = 0;
       m_vwap_total = 0;
+      m_poc_price = 0;
+      m_poc_volume = 0;
+      m_poc_bin = 0;
       m_initialized = true;
 
       return true;

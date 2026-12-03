@@ -281,6 +281,11 @@ private:
 
    bool ProcessExternalTrade(double price, double volume, uint flags, long time_msc)
    {
+      if (!m_initialized)
+      {
+         m_error = MQT_ERR_NOT_INITIALIZED;
+         return false;
+      }
       if (price <= 0 || volume <= 0)
       {
          m_error = MQT_ERR_INVALID_PARAM;
@@ -309,9 +314,9 @@ private:
       tick.ask = SymbolInfoDouble(m_symbol, SYMBOL_ASK);
       if (m_prev_tick_mid <= 0 && m_prev_trade_price > 0)
          m_prev_tick_mid = m_prev_trade_price;
-      if ((flags & TICK_FLAG_BUY) == TICK_FLAG_BUY)
+      if (m_cfg.use_flags_classification && (flags & TICK_FLAG_BUY) == TICK_FLAG_BUY)
          tick.direction = MQT_TICK_BUY;
-      else if ((flags & TICK_FLAG_SELL) == TICK_FLAG_SELL)
+      else if (m_cfg.use_flags_classification && (flags & TICK_FLAG_SELL) == TICK_FLAG_SELL)
          tick.direction = MQT_TICK_SELL;
       else if (m_prev_trade_price > 0)
          tick.direction = (price > m_prev_trade_price) ? MQT_TICK_BUY :

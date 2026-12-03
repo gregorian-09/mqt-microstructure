@@ -17,22 +17,24 @@ private:
    int    m_quoted_count;
    int    m_effective_count;
    int    m_realized_count;
+   int    m_quoted_head;
+   int    m_effective_head;
+   int    m_realized_head;
    long   m_last_quoted_time;
    long   m_last_effective_time;
    long   m_last_realized_time;
 
-   void Append(double &buffer[], int &count, double value)
+   void Append(double &buffer[], int &count, int &head, double value)
    {
       if (count < m_buffer_size)
       {
-         buffer[count] = value;
+         buffer[(head + count) % m_buffer_size] = value;
          count++;
          return;
       }
 
-      for (int i = 1; i < m_buffer_size; i++)
-         buffer[i - 1] = buffer[i];
-      buffer[m_buffer_size - 1] = value;
+      buffer[head] = value;
+      head = (head + 1) % m_buffer_size;
    }
 
    bool LastTick(MqtTick &tick)
@@ -48,6 +50,9 @@ public:
       m_quoted_count = 0;
       m_effective_count = 0;
       m_realized_count = 0;
+      m_quoted_head = 0;
+      m_effective_head = 0;
+      m_realized_head = 0;
       m_last_quoted_time = 0;
       m_last_effective_time = 0;
       m_last_realized_time = 0;
@@ -65,6 +70,9 @@ public:
       m_quoted_count = 0;
       m_effective_count = 0;
       m_realized_count = 0;
+      m_quoted_head = 0;
+      m_effective_head = 0;
+      m_realized_head = 0;
       m_last_quoted_time = 0;
       m_last_effective_time = 0;
       m_last_realized_time = 0;
@@ -96,7 +104,7 @@ public:
          double result = spread / mid;
          if (tick.time_msc != m_last_quoted_time)
          {
-            Append(m_quoted_spread_buffer, m_quoted_count, result);
+            Append(m_quoted_spread_buffer, m_quoted_count, m_quoted_head, result);
             m_last_quoted_time = tick.time_msc;
          }
          return result;
@@ -127,7 +135,7 @@ public:
       if (tick.HasTrade() && tick.direction != MQT_TICK_UNKNOWN &&
           tick.time_msc != m_last_effective_time)
       {
-         Append(m_effective_spread_buffer, m_effective_count, eff);
+         Append(m_effective_spread_buffer, m_effective_count, m_effective_head, eff);
          m_last_effective_time = tick.time_msc;
       }
 
@@ -172,7 +180,7 @@ public:
       double realized = effective - adverse;
       if (observed.time_msc != m_last_realized_time)
       {
-         Append(m_realized_spread_buffer, m_realized_count, realized);
+         Append(m_realized_spread_buffer, m_realized_count, m_realized_head, realized);
          m_last_realized_time = observed.time_msc;
       }
 
@@ -196,8 +204,9 @@ public:
       int n = MathMin(MathMax(1, lookback), m_quoted_count);
       double sum = 0;
 
-      for (int i = m_quoted_count - n; i < m_quoted_count; i++)
-         sum += m_quoted_spread_buffer[i];
+      int start = (m_quoted_head + m_quoted_count - n) % m_buffer_size;
+      for (int i = 0; i < n; i++)
+         sum += m_quoted_spread_buffer[(start + i) % m_buffer_size];
       return sum / n;
    }
 
@@ -211,8 +220,9 @@ public:
       int n = MathMin(MathMax(1, lookback), m_effective_count);
       double sum = 0;
 
-      for (int i = m_effective_count - n; i < m_effective_count; i++)
-         sum += m_effective_spread_buffer[i];
+      int start = (m_effective_head + m_effective_count - n) % m_buffer_size;
+      for (int i = 0; i < n; i++)
+         sum += m_effective_spread_buffer[(start + i) % m_buffer_size];
       return sum / n;
    }
 
@@ -223,8 +233,9 @@ public:
          return 0;
       int n = MathMin(MathMax(1, lookback), m_realized_count);
       double sum = 0;
-      for (int i = m_realized_count - n; i < m_realized_count; i++)
-         sum += m_realized_spread_buffer[i];
+      int start = (m_realized_head + m_realized_count - n) % m_buffer_size;
+      for (int i = 0; i < n; i++)
+         sum += m_realized_spread_buffer[(start + i) % m_buffer_size];
       return sum / n;
    }
 
@@ -245,6 +256,9 @@ public:
       m_quoted_count = 0;
       m_effective_count = 0;
       m_realized_count = 0;
+      m_quoted_head = 0;
+      m_effective_head = 0;
+      m_realized_head = 0;
       m_last_quoted_time = 0;
       m_last_effective_time = 0;
       m_last_realized_time = 0;

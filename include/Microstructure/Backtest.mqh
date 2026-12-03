@@ -37,13 +37,15 @@ public:
      *  @return true on success. */
    bool LoadRange(string symbol, datetime from, datetime to, int max_ticks = 500000)
    {
+      m_position = 0;
+      m_total = 0;
+      m_error = MQT_ERR_OK;
       if (symbol == "" || from < 0 || to <= from || max_ticks <= 0)
       {
          m_error = MQT_ERR_INVALID_PARAM;
          return false;
       }
       m_symbol = symbol;
-      m_position = 0;
 
       int got = CopyTicksRange(m_symbol, m_ticks, COPY_TICKS_ALL,
                                 (ulong)from * 1000, (ulong)to * 1000);
@@ -72,13 +74,15 @@ public:
      *  @return true on success. */
    bool LoadCount(string symbol, datetime from, int count)
    {
+      m_position = 0;
+      m_total = 0;
+      m_error = MQT_ERR_OK;
       if (symbol == "" || from < 0 || count <= 0)
       {
          m_error = MQT_ERR_INVALID_PARAM;
          return false;
       }
       m_symbol = symbol;
-      m_position = 0;
 
       int got = CopyTicks(m_symbol, m_ticks, COPY_TICKS_ALL, (ulong)from * 1000, count);
       if (got <= 0)
